@@ -44,6 +44,8 @@ Each row describes the evidence scope. Repository-level classifications and rele
 
 ## Continuation
 
+The [execution plan](RECONSTRUCTION_EXECUTION_PLAN.md) expands R01–R05 into owned PR slices with dependencies, candidate paths, estimates, rollback and acceptance. Codex integrated the read-only Antigravity migration analysis and independent Muse review delivered through T3 threads `mcp:6c0dbfb5-58ed-4a36-b0e3-6ae280f0fe19` and `mcp:72766efd-b131-4654-9471-79d2bc1889c7`. Provider token use and spend were unavailable. Continue with R01 source recovery, R02 pilot evidence and R04a provenance and deployment mapping as ownership allows.
+
 Fresh baseline check on Windows against `610e677` and the preserved working changes: `cargo test --locked --offline -p culinaryos-native` passed 12/12. This includes native enrollment, cash replay and shift close, and simulated SaaS bridge coverage. The run did not exercise an installed client, physical equipment or production systems.
 
 Muse acknowledged the two documents and cross-checked repository evidence. Review findings narrowed suite and browser claims to their observed environments, identified catering as planned, and prompted clearer release sequencing and clinical boundaries. PR #20 CI applies to its exact draft head. Main and deployed health require independent checks. T3's imported November 24 thread recovered the hardware marketing handoff, while the original full chapter set remains open.
@@ -57,3 +59,9 @@ Muse acknowledged the two documents and cross-checked repository evidence. Revie
 | R05 module and release increments | Implement and verify each blueprint workflow, ending with platform, compliance, installer, migration and production release acceptance |
 
 The next evidence dependency is identifying the original planning threads and closing the installed pilot gap. No cutover, legacy retirement or clinical data migration is authorized by this checkpoint.
+
+### R02 Windows package preflight
+
+The existing v1.3.1 Windows x64 ZIP matched the SHA-256 recorded in the historical completion checkpoint. The extracted executable returned `CULINARYOS_DESKTOP_READY` and exit 0 from its packaged self-test. A separate headless launch from a fresh extraction used disposable profile directories and a loopback port. POS, KDS and Admin each returned HTTP 200, and their initial JavaScript assets returned HTTP 200 with a JavaScript content type. The process initialized a disposable embedded database and was stopped after the checks.
+
+The package installer writes Desktop and Start Menu shortcuts through Windows shell folders. The preflight used extraction to preserve the current profile. Clean-profile installation, interactive browser transactions, offline/restart and restore, receipt, drawer and independent Muse execution remain open.

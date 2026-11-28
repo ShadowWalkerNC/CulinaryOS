@@ -2,7 +2,7 @@
 
 Baseline 2026-11-28 · CulinaryOS `610e677` plus pre-existing working changes · ShorelineOps local ref `b64e788`
 
-This document is the authority for the reconstruction target and its acceptance criteria. The [mission register](RECONSTRUCTION_REGISTER.md) records source recovery, current evidence and the next assignment. Earlier plans remain evidence for the revisions and environments they describe.
+This document is the authority for the reconstruction target and its acceptance criteria. The [execution plan](RECONSTRUCTION_EXECUTION_PLAN.md) sets the PR sequence. The [mission register](RECONSTRUCTION_REGISTER.md) records source recovery, current evidence and the next assignment. Earlier plans remain evidence for the revisions and environments they describe.
 
 ## 1. Product and release scope
 
