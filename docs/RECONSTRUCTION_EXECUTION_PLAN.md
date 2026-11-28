@@ -48,6 +48,17 @@ Each row is an ordered group of PRs. Slice independently by named workflow and d
 
 ## Dispatch and completion
 
+### Broader roadmap carried forward
+
+The [long-term vision](CULINARYOS_LONG_TERM_VISION.md) and [draft company and hospitality blueprint](https://github.com/ShadowWalkerNC/CulinaryOS/pull/19) record additional work beyond the first release sequence. Carry these items into R01 source reconciliation and retain their proposed status until their gates are met.
+
+| Workstream | Scope to retain | Entry gate |
+|---|---|---|
+| Property operations | Room service and PMS integration, followed by guest requests, housekeeping, linen and laundry, maintenance dispatch, facilities and amenities. Evaluate native PMS and folios separately. | Verified operator demand and partner API or sandbox. Preserve partner authority for stays and folios. |
+| Institutional foodservice | Senior living, hospital cafeterias, schools and universities, corporate dining, and large production kitchens. Include meal distribution and approved dietary workflows where applicable. | Validate institution-specific workflow, approved data scope, clinical authority where applicable, and regulatory readiness. |
+| Open hardware portfolio | Preserve the 13 existing package families and track seven proposed additions. Keep Table Tent Models 1–3 visible. Model 1 has digital engineering artifacts and still needs fit and bench evidence. Models 2 and 3 are proposals. | Commercial-kit pilot, protocol stability, physical validation, design licensing, repair documentation and applicable certification before sale. |
+| Company and community | Reconcile public website and download claims, community contribution routes, open hardware publishing, optional hosting and support, and equipment and industry package strategy. | Published claims trace to tested availability. Review license and redistribution rights before publishing artifacts. Evaluate commercial packaging before pricing commitments. |
+
 Within R05, use the following PR boundaries. Paths, rollback and per-PR estimates inherit from the group above. Each listed check is in addition to the common acceptance criteria.
 
 | Group | PR sequence and checks |

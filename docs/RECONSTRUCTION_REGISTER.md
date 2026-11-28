@@ -44,6 +44,18 @@ Each row describes the evidence scope. Repository-level classifications and rele
 
 ## Continuation
 
+### Active orchestration checkpoint
+
+This Codex chat coordinates the mission. Use T3 Code and local CLIs for dispatch, review and recovery. Codex is the writer and integrator. Antigravity and Muse have read-only ownership for the assignments below. At a pause, record the exact revision, thread IDs, provider acknowledgement, results, changed paths and the next action here and in the shared ledger. Resume existing threads before dispatching duplicate work.
+
+| Assignment | Owner and T3 thread | Baseline and next action |
+|---|---|---|
+| R01a original planning provenance | Muse `mcp:43bf61b9-a440-4715-a1f3-4177da87c001` | Audit completed and acknowledged at `2c5c61d`. Muse confirmed the 19-section vision and the hardware brief references are distinct from the 11-section synthesis. Codex verified that the locally available PR #19 blueprint is a separate four-section document. Continue recovery through original attachments and planning threads. |
+| R02a Windows installation evidence | Antigravity `mcp:f1bb117c-3963-4df7-844a-88b2381400c5` | Dispatched at the same baseline. Poll the existing thread and collect the isolated installer design. Run its first safe verification slice after checking ownership. |
+| R04a deployment provenance | Codex | Local manifest inventory started. Compare provider build roots, active revisions, data authority and licensing before proposing a repository move. |
+
+R04a source inventory at `2c5c61d`: `apps/server/Dockerfile` starts the Node server, while `apps/server/Dockerfile.rust` starts the distinct Rust server. `Dockerfile.cloud-bridge` runs the Node bridge. Marketing and Admin use separate Node runners. The storefront has an nginx image. The runbook describes Railway and references a shared root `railway.toml`, but the tracked tree contains only `apps/pos/railway.toml`. Verify provider-side build and start settings before mapping any deployed service to a source revision. Cloud PostgreSQL migrations 001–009 are under `packages/db/migrations/`. The root software license is MIT. Artifact-level provenance and redistribution rights still require review.
+
 The [execution plan](RECONSTRUCTION_EXECUTION_PLAN.md) expands R01–R05 into owned PR slices with dependencies, candidate paths, estimates, rollback and acceptance. Codex integrated the read-only Antigravity migration analysis and independent Muse review delivered through T3 threads `mcp:6c0dbfb5-58ed-4a36-b0e3-6ae280f0fe19` and `mcp:72766efd-b131-4654-9471-79d2bc1889c7`. Provider token use and spend were unavailable. Continue with R01 source recovery, R02 pilot evidence and R04a provenance and deployment mapping as ownership allows.
 
 Fresh baseline check on Windows against `610e677` and the preserved working changes: `cargo test --locked --offline -p culinaryos-native` passed 12/12. This includes native enrollment, cash replay and shift close, and simulated SaaS bridge coverage. The run did not exercise an installed client, physical equipment or production systems.
