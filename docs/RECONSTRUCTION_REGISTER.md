@@ -1,0 +1,56 @@
+# Reconstruction task register and handoff
+
+## R01 source recovery
+
+Codex owns this register and the [master blueprint](MASTER_BLUEPRINT.md) as a documentation slice. Preserve the dirty `main` tree at `610e677`, the separate SCN-001 worktrees at `87103ca` and the PR #20 checkout at `3d692e9`. Existing product edits are outside this claim.
+
+| Source | Recovered evidence | Remaining work |
+|---|---|---|
+| CulinaryOS, Nov 24–28 | [Shared ledger](AI_SHARED_LEDGER.md), [session assessment](SESSION_ASSESSMENT_PLAN.md), [SCN-001 closeout](SCN-001_CLOSEOUT_PLAN.md), [long-term vision](CULINARYOS_LONG_TERM_VISION.md) and [hardware index](hardware/README.md) | Recover full planning conversations and original 11 chapters. The local Nov 24 vision has 19 sections. The new blueprint has 11 sections derived from the mission. |
+| [Draft PR #19](https://github.com/ShadowWalkerNC/CulinaryOS/pull/19) | Head `2a756af`, hospitality proposal and public-site changes | Reconcile product claims and review overlapping site edits before adoption |
+| [Draft PR #20](https://github.com/ShadowWalkerNC/CulinaryOS/pull/20) | Head `3d692e9`, all returned check runs succeeded | Carry exact reviewed CI changes into release baseline |
+| [Issue #18](https://github.com/ShadowWalkerNC/CulinaryOS/issues/18), [#15](https://github.com/ShadowWalkerNC/CulinaryOS/issues/15), [#14](https://github.com/ShadowWalkerNC/CulinaryOS/issues/14) | Installed pilot and two CulinaryOps satellite items open | Review comments and reconcile satellite work with unified optional MCP |
+| ShorelineOps | Local ref `b64e788`, core and platform blueprints, legacy web/server and Rust desktop client, core and facility host manifests | Inspect commit-scoped implementation, tests, issues, installation artifacts and license provenance |
+| Archived ecosystem | GitHub inventory confirmed CulinaryOS-SaaS, KitchenKit, RecipeOS, CulinaryOps, Post-Pilot, Plated, RestRevive-AI, culinaryos-kitchen-tools, Joes-Tacos and Benjamins archived | Map source revisions, licenses, migrated contracts and missing behavior. Review ForgeSatchel interfaces and any related active projects. |
+
+## Initial component classification
+
+Each row describes the evidence scope. Repository-level classifications and release acceptance remain open.
+
+| Component or workflow | Classification | Evidence and remaining acceptance |
+|---|---|---|
+| Cash order, send, KDS bump and close in disposable browser workflow | Verified working | Antigravity’s [ledger entry](AI_SHARED_LEDGER.md) records six screenshots, trace, video and HTTP results. This is historical evidence for that working tree. |
+| Native cash replay, authorization and sealed report through restart | Verified working | Historical native regression in the ledger. Installed app and hardware checks are tracked separately. |
+| Installed POS, KDS, receipt, physical drawer and shift recovery | Incomplete | Issue #18 acceptance still open |
+| Existing desktop and client surfaces, device enrollment and local database | Implemented but unverified | Rust and legacy entrypoints exist. Inventory install, pairing, manual fallback, concurrent devices, offline and upgrade behavior per revision. |
+| Standalone printing and drawer handlers that return simulated success | Incomplete | Physical output and error propagation require acceptance |
+| Hono and Rust local route implementations | Duplicated | Compare business semantics and migrate one vertical at a time |
+| Cloud web, marketing, bridge, auth and billing | Implemented but unverified | Existing source and historical checks. Rust-first replacement and exact deployed behavior remain open. |
+| Native Rust GUI, platform matrix and Core/Cloud library distribution | Planned | Prototype and measure before framework selection or repository moves |
+| Online ordering, reservations, catering/events, CRM/loyalty, marketing and reporting | Implemented but unverified | Source candidates exist for ordering, reservations, loyalty, marketing and reporting. Locate and verify catering workflows before claiming coverage. |
+| Recipes/costing/nutrition, inventory/purchasing/receiving, prep, waste and food safety | Implemented but unverified | Candidate engines and client surfaces in Core and ShorelineOps. Verify authoritative writes and complete operator workflows. |
+| Distributor integration and invoice matching | Implemented but unverified | ShorelineOps candidate workflows. Verify actual import, receiving, reconciliation and retry. |
+| Menus, signage and scheduling | Implemented but unverified | Display clients and contracts exist. Verify scheduling, publish, offline recovery and display playback. |
+| Staff management, scheduling, timekeeping and multi-location | Implemented but unverified | Existing labor and commissary surfaces. Verify full workflows and authorization. |
+| Native payroll | Planned | Implement and validate before commercial release |
+| Healthcare census, diet/allergy, IDDSI and trays | Implemented but unverified | ShorelineOps source candidates. Verify clinical workflow and isolation independently using synthetic residents. |
+| Hotel and resort operations | Planned | PR #19 includes property, PMS and workflow design inputs |
+| Chef’s Intelligence | Incomplete | Skills and MCP components exist. Prove one optional staff-invoked, scoped and auditable native integration. |
+| Firmware, Model 1 and broader hardware portfolio | Incomplete | Digital drawings and host decoder evidence. Embedded and physical verification remain open. |
+| Device Manager, diagnostics, backup, maintenance, recovery, extensions and admin-approved updates | Incomplete | Inventory implemented management paths and exercise signed updates, repair and restore |
+| Managed T3/Muse review through the current local route | Broken | CLI startup and provider routing require verification before independent acceptance |
+| Prior mandate to keep SaaS and Core in one repository | Obsolete | Latest owner direction specifies two primary repositories. Existing deployable layout remains the migration baseline. |
+
+## Continuation
+
+Fresh baseline check on Windows against `610e677` and the preserved working changes: `cargo test --locked --offline -p culinaryos-native` passed 12/12. This includes native enrollment, cash replay and shift close, and simulated SaaS bridge coverage. The run did not exercise an installed client, physical equipment or production systems.
+
+| Assignment | Dependency and exit evidence |
+|---|---|
+| R01 complete source recovery | Original chapter sources, issue/PR decisions, full commit-scoped component and license inventory, Muse evidence review |
+| R02 installed pilot acceptance | Issue #18 rehearsal on a pinned clean build with physical receipt and drawer, durable shift replay, negative authorization, offline/reconnect and backup/restore. Use synthetic data and preserve existing work. |
+| R03 native GUI comparison | Same workflow, platform, workload and accessibility checks across prototypes. Record measurements and reviewer sign-off before selection. |
+| R04 repository migration rehearsal | License and dependency mapping, deployment and data parity, independently tested rollback |
+| R05 module and release increments | Implement and verify each blueprint workflow, ending with platform, compliance, installer, migration and production release acceptance |
+
+The next evidence dependency is identifying the original planning threads and closing the installed pilot gap. No cutover, legacy retirement or clinical data migration is authorized by this checkpoint.
