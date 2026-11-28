@@ -20,14 +20,15 @@ Each row describes the evidence scope. Repository-level classifications and rele
 | Component or workflow | Classification | Evidence and remaining acceptance |
 |---|---|---|
 | Cash order, send, KDS bump and close in disposable browser workflow | Verified working | Antigravity’s [ledger entry](AI_SHARED_LEDGER.md) records six screenshots, trace, video and HTTP results. This is historical evidence for that working tree. |
-| Native cash replay, authorization and sealed report through restart | Verified working | Historical native regression in the ledger. Installed app and hardware checks are tracked separately. |
+| Native cash replay, authorization and sealed report through restart | Verified working | Codex reran the Rust regression on the dirty baseline. Muse reviewed the record. Independent execution, installed app and hardware checks remain open. |
 | Installed POS, KDS, receipt, physical drawer and shift recovery | Incomplete | Issue #18 acceptance still open |
 | Existing desktop and client surfaces, device enrollment and local database | Implemented but unverified | Rust and legacy entrypoints exist. Inventory install, pairing, manual fallback, concurrent devices, offline and upgrade behavior per revision. |
 | Standalone printing and drawer handlers that return simulated success | Incomplete | Physical output and error propagation require acceptance |
 | Hono and Rust local route implementations | Duplicated | Compare business semantics and migrate one vertical at a time |
 | Cloud web, marketing, bridge, auth and billing | Implemented but unverified | Existing source and historical checks. Rust-first replacement and exact deployed behavior remain open. |
 | Native Rust GUI, platform matrix and Core/Cloud library distribution | Planned | Prototype and measure before framework selection or repository moves |
-| Online ordering, reservations, catering/events, CRM/loyalty, marketing and reporting | Implemented but unverified | Source candidates exist for ordering, reservations, loyalty, marketing and reporting. Locate and verify catering workflows before claiming coverage. |
+| Online ordering, reservations, CRM/loyalty, marketing and reporting | Implemented but unverified | Source candidates exist. Verify complete workflows and persistence. |
+| Catering and events | Planned | Templates and skills are design inputs. A complete operational implementation has yet to be identified. |
 | Recipes/costing/nutrition, inventory/purchasing/receiving, prep, waste and food safety | Implemented but unverified | Candidate engines and client surfaces in Core and ShorelineOps. Verify authoritative writes and complete operator workflows. |
 | Distributor integration and invoice matching | Implemented but unverified | ShorelineOps candidate workflows. Verify actual import, receiving, reconciliation and retry. |
 | Menus, signage and scheduling | Implemented but unverified | Display clients and contracts exist. Verify scheduling, publish, offline recovery and display playback. |
@@ -38,12 +39,14 @@ Each row describes the evidence scope. Repository-level classifications and rele
 | Chef’s Intelligence | Incomplete | Skills and MCP components exist. Prove one optional staff-invoked, scoped and auditable native integration. |
 | Firmware, Model 1 and broader hardware portfolio | Incomplete | Digital drawings and host decoder evidence. Embedded and physical verification remain open. |
 | Device Manager, diagnostics, backup, maintenance, recovery, extensions and admin-approved updates | Incomplete | Inventory implemented management paths and exercise signed updates, repair and restore |
-| Managed T3/Muse review through the current local route | Broken | CLI startup and provider routing require verification before independent acceptance |
+| T3 read access and direct Muse document review | Verified working | Approved T3 access returned local threads. Approved Muse provider access returned an independent document review. Native T3-to-Muse dispatch and independent test execution remain open. |
 | Prior mandate to keep SaaS and Core in one repository | Obsolete | Latest owner direction specifies two primary repositories. Existing deployable layout remains the migration baseline. |
 
 ## Continuation
 
 Fresh baseline check on Windows against `610e677` and the preserved working changes: `cargo test --locked --offline -p culinaryos-native` passed 12/12. This includes native enrollment, cash replay and shift close, and simulated SaaS bridge coverage. The run did not exercise an installed client, physical equipment or production systems.
+
+Muse acknowledged the two documents and cross-checked repository evidence. Review findings narrowed suite and browser claims to their observed environments, identified catering as planned, and prompted clearer release sequencing and clinical boundaries. PR #20 CI applies to its exact draft head. Main and deployed health require independent checks. T3's imported November 24 thread recovered the hardware marketing handoff, while the original full chapter set remains open.
 
 | Assignment | Dependency and exit evidence |
 |---|---|

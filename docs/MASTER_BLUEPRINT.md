@@ -6,7 +6,7 @@ This document is the authority for the reconstruction target and its acceptance 
 
 ## 1. Product and release scope
 
-One operator application, with role-based workspaces and configurable modules. Presets cover restaurants, food trucks, hotels, resorts, hospitals, nursing homes and other foodservice. Presets configure equipment, screens, permissions and workflows against shared contracts. Core stays free and open source. Cloud, managed equipment and support are optional commercial services. Native payroll is a commercial launch requirement, with jurisdiction-specific validation before availability.
+One operator application, with role-based workspaces and configurable modules. The reconstruction target includes presets for restaurants, food trucks, hotels, resorts, hospitals, nursing homes and other foodservice. Start acceptance with the installed restaurant workflow. Presets configure equipment, screens, permissions and workflows against shared contracts. Core stays free and open source. Cloud, managed equipment and support are optional commercial services. Native payroll is a commercial launch requirement, with jurisdiction-specific validation before availability.
 
 ## 2. Repository and migration boundaries
 
@@ -26,7 +26,7 @@ Cover POS/payments, KDS, online ordering, reservations, catering/events, recipes
 
 ## 6. Hospitality and clinical operations
 
-Cover room/property operations, guest requests, events, inventory and integration with property management systems. Preserve external authority for stays and folios until an independently validated replacement exists. Offer resident census, therapeutic diets, allergies, IDDSI and tray management in the same product experience, with a distinct clinical authority, identity scope, data store and audit boundary. Use deterministic clinical controls and authorized updates. Keep protected data out of general operational sync, marketing and AI context. Keep ShorelineOps operational during migration. Its prior separation decision in the [migration matrix](MIGRATION_MATRIX.md) requires a reviewed clinical migration design before any data movement.
+Cover room/property operations, guest requests, events, inventory and integration with property management systems. Preserve external authority for stays and folios until an independently validated replacement exists. The mission calls for a unified operator experience for census, therapeutic diets, allergies, IDDSI and trays. Preserve ShorelineOps as the current clinical authority, repository, data store and release boundary. A unified experience starts with integration across scoped identity and audited interfaces. Any later move of clinical code or data requires a reviewed design, licensing and migration evidence, and qualified compliance acceptance. Keep protected data out of general operational sync, marketing and AI context. Use deterministic clinical controls and authorized updates. See the [migration matrix](MIGRATION_MATRIX.md).
 
 ## 7. Chef’s Intelligence
 
