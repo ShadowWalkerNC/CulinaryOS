@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import { table } from 'table';
-import { apiGet, apiPost } from '../lib/api-client';
+import { apiGet, apiPatch, apiPost } from '../lib/api-client';
 
 export const authCommand = new Command('auth')
   .description('Authentication, PIN Login, Manager Override, RBAC Roles, Device Tokens & Security Audit Logs');
@@ -140,15 +140,19 @@ authCommand
   .requiredOption('--name <name>', 'Staff full display name')
   .requiredOption('--role <role>', 'Role (owner|manager|server|bartender|cook|cashier)')
   .requiredOption('--pin <pin>', '4-8 digit terminal login PIN')
+  .option('--owner-pin-env <variable>', 'Environment variable containing the standalone owner PIN')
   .option('--tenant <id>', 'Tenant ID')
   .action(async (opts) => {
     try {
+      const ownerPin = opts.ownerPinEnv ? process.env[opts.ownerPinEnv] : undefined;
+      if (opts.ownerPinEnv && !ownerPin) throw new Error('The owner PIN environment variable is empty');
       const res: any = await apiPost(
         '/v1/admin/staff',
         {
           displayName: opts.name,
           role: opts.role.toLowerCase(),
           pin: opts.pin,
+          ...(ownerPin ? { ownerPin } : {}),
         },
         opts.tenant,
       );
@@ -157,6 +161,35 @@ authCommand
       console.log(chalk.gray(`  Staff ID: ${data.id || 'provisioned'}\n`));
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Failed to create staff member: ${err.message}\n`));
+    }
+  });
+
+authCommand
+  .command('update-staff <staffId>')
+  .description('Update a staff name, role, or PIN')
+  .option('--name <name>', 'New display name')
+  .option('--role <role>', 'New staff role')
+  .option('--pin-env <variable>', 'Environment variable containing the new PIN')
+  .option('--owner-pin-env <variable>', 'Environment variable containing the standalone owner PIN')
+  .option('--tenant <id>', 'Tenant ID')
+  .action(async (staffId, opts) => {
+    try {
+      const pin = opts.pinEnv ? process.env[opts.pinEnv] : undefined;
+      const ownerPin = opts.ownerPinEnv ? process.env[opts.ownerPinEnv] : undefined;
+      if ((opts.pinEnv && !pin) || (opts.ownerPinEnv && !ownerPin)) {
+        throw new Error('A requested PIN environment variable is empty');
+      }
+      if (!opts.name && !opts.role && !pin) throw new Error('Choose a name, role, or PIN to update');
+      await apiPatch(`/v1/admin/staff/${encodeURIComponent(staffId)}`, {
+        display_name: opts.name,
+        role: opts.role?.toLowerCase(),
+        pin,
+        ownerPin,
+      }, opts.tenant);
+      console.log(chalk.green('Staff profile updated'));
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : 'Staff update failed'));
+      process.exitCode = 1;
     }
   });
 

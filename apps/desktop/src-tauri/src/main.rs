@@ -7,6 +7,7 @@ use culinaryos_native::{
 use axum::response::{IntoResponse, Response};
 use std::{
     env,
+    io::{self, IsTerminal},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
@@ -34,6 +35,19 @@ fn default_site_id() -> Uuid {
         .ok()
         .and_then(|v| v.parse::<Uuid>().ok())
         .unwrap_or_else(|| Uuid::from_u128(1))
+}
+
+fn rotate_factory_owner_pin(db_path: &Path) -> Result<(), String> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("Supply the new PIN on redirected standard input to avoid terminal echo.".into());
+    }
+    let mut pin = String::new();
+    stdin.read_line(&mut pin).map_err(|_| "Could not read the new PIN.")?;
+    let mut store = LocalStore::open_existing(db_path)
+        .map_err(|error| format!("Could not open the existing workstation database: {error:?}"))?;
+    store.rotate_factory_owner_pin(pin.trim_end_matches(['\r', '\n']).to_owned())
+        .map_err(|error| format!("Owner PIN rotation failed: {error:?}"))
 }
 
 fn serve_spa_root(root: &Path) -> Response {
@@ -223,6 +237,7 @@ async fn main() {
         println!("Options:");
         println!("  --port <PORT>        Port to bind the unified web workstation and API (default: 3000)");
         println!("  --fresh-install      Reset local embedded database to blank first-time setup state");
+        println!("  --rotate-factory-owner-pin  Read a replacement PIN from redirected stdin and exit");
         println!("  --headless           Run server in background without opening Edge kiosk window");
         println!("  --self-test          Run fast headless FLSA compliance and local store self-test and exit");
         println!("  --legacy-ports       Also bind legacy split ports (5172..5180)");
@@ -239,11 +254,31 @@ async fn main() {
         }
     }
 
+    if args.iter().any(|arg| arg == "--rotate-factory-owner-pin") {
+        if args.len() != 2 {
+            eprintln!("Run --rotate-factory-owner-pin by itself.");
+            std::process::exit(1);
+        }
+        match rotate_factory_owner_pin(&default_data_dir().join("culinaryos.db")) {
+            Ok(()) => println!("Factory owner PIN rotated."),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let data_dir = default_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
     let db_path = data_dir.join("culinaryos.db");
     if args.iter().any(|a| a == "--fresh-install" || a == "--reset") && db_path.exists() {
-        let _ = std::fs::remove_file(&db_path);
+        if let Err(error) = LocalStore::open_existing(&db_path)
+            .and_then(|mut store| store.reset_for_first_run())
+        {
+            eprintln!("Could not reset the workstation database: {error:?}");
+            std::process::exit(1);
+        }
         println!("[CulinaryOS Desktop] Reset local database for fresh first-time installation.");
     }
     let site_id = default_site_id();

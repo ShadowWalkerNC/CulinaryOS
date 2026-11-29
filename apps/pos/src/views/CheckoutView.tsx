@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useOrder, useVerifyManagerPin } from '../lib/queries';
 import { usePOSStore } from '../lib/store';
-import { supabase } from '../lib/supabase';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   apiHeaders,
   getApiBase,
   enqueueDurableDelta,
+  OfflineConflictError,
   flushDurableQueue,
   getPendingDurableQueue,
   markDurableDeltasSynced,
@@ -79,6 +79,7 @@ export function CheckoutView() {
 
   if (!order) return null;
 
+  const isSeatPreview = selectedSeatFilter != null;
   const rawItems = order.items ?? [];
   const filteredItems = selectedSeatFilter != null 
     ? rawItems.filter((i: any) => (i.seat_number ?? 1) === selectedSeatFilter)
@@ -118,7 +119,7 @@ export function CheckoutView() {
   });
 
   const total = method === 'cash' ? dualPricing.cashAmountCents : dualPricing.cardAmountCents;
-  const cashAmount = parseFloat(cashTendered || '0') * 100;
+  const cashAmount = Math.round(parseFloat(cashTendered || '0') * 100);
   const changeDue = Math.max(0, cashAmount - total);
 
   // Group items by seat for Split by Seat breakdown
@@ -129,6 +130,7 @@ export function CheckoutView() {
   });
 
   async function finalizePayment(authorizedBy?: string) {
+    if (isSeatPreview) return;
     setPaymentError(null);
     setProcessing(true);
     const tenantId = order.tenant_id ?? usePOSStore.getState().tenantId;
@@ -160,11 +162,13 @@ export function CheckoutView() {
         throw new Error('Payment could not be saved on this device. No payment was recorded.');
       }
       const scope = { tenantId, deviceId };
-      if (!navigator.onLine || !supabase) {
+      const stableDeltaId = `delta-pay-${order.id}`;
+      if (!navigator.onLine) {
         let delta;
         try {
           delta = await enqueueDurableDelta(
             {
+              id: stableDeltaId,
               tenant_id: tenantId,
               device_id: deviceId,
               order_id: order.id,
@@ -173,7 +177,10 @@ export function CheckoutView() {
             },
             scope,
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
+          if (err instanceof OfflineConflictError) {
+            throw new Error('A different payment is already recorded for this order. Reconcile it before accepting another tender.');
+          }
           throw new Error('Payment could not be saved on this device. No payment was recorded.');
         }
         const pendingAfterEnqueue = await getPendingDurableQueue(scope).catch(() => null);
@@ -205,6 +212,7 @@ export function CheckoutView() {
       try {
         delta = await enqueueDurableDelta(
           {
+            id: stableDeltaId,
             tenant_id: tenantId,
             device_id: deviceId,
             order_id: order.id,
@@ -213,7 +221,10 @@ export function CheckoutView() {
           },
           scope,
         );
-      } catch (err: any) {
+      } catch (err: unknown) {
+        if (err instanceof OfflineConflictError) {
+          throw new Error('A different payment is already recorded for this order. Reconcile it before accepting another tender.');
+        }
         throw new Error('Payment could not be saved on this device. No payment was recorded.');
       }
 
@@ -235,7 +246,19 @@ export function CheckoutView() {
         await markDurableDeltasSynced(scope, [delta.id]);
       }
 
+      const mockDb = await import('../lib/mockDb');
+      const orders = mockDb.getMockOrders();
+      const mockOrder = orders.find((o: any) => o.id === order.id);
+      if (mockOrder) {
+        mockOrder.status = 'paid';
+        mockOrder.paid_at = new Date().toISOString();
+        mockOrder.total = total;
+        mockDb.saveMockOrders(orders);
+      }
+
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['order', order.id] });
+      window.dispatchEvent(new Event('culinaryos:order-status-changed'));
       setPaid(true);
 
       // Automatically kick cash drawer on cash tender
@@ -251,6 +274,7 @@ export function CheckoutView() {
   }
 
   function startPaymentFlow() {
+    if (isSeatPreview) return;
     if (method === 'comp') {
       // Comp tender is a manager-gated action: verify a manager PIN against
       // the server before the comp can complete. Never auto-authorize.
@@ -806,10 +830,15 @@ export function CheckoutView() {
           </div>
         )}
         {/* Charge and Submit */}
+        {isSeatPreview && (
+          <p className="mt-6 text-sm text-[#4b5563]">
+            Seat totals are for reference. Choose Show All Seats to pay the full check.
+          </p>
+        )}
         <button
           type="button"
           onClick={startPaymentFlow}
-          disabled={processing}
+          disabled={processing || isSeatPreview}
           aria-busy={processing ? true : undefined}
           className="relative w-full min-h-[56px] bg-emerald-600 hover:bg-emerald-700 text-white font-black py-4.5 rounded-2xl text-base uppercase tracking-wider transition-all shadow-xl active:scale-[0.98] disabled:opacity-50 mt-6 mb-[env(safe-area-inset-bottom)] flex items-center justify-center gap-2.5 border-2 border-emerald-500 sticky bottom-4 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
         >
@@ -836,7 +865,7 @@ export function CheckoutView() {
       </div>
 
       {/* Stripe Elements card checkout */}
-      {showCardCheckout && (
+      {showCardCheckout && !isSeatPreview && (
         <CheckoutDrawer
           orderId={order.id}
           totalCents={taxableSubtotal + tax}
@@ -860,7 +889,7 @@ export function CheckoutView() {
             <div className="border-b border-[#e5e7eb] pb-3">
               <span className="text-[10px] text-[#0f172a] font-black tracking-wider uppercase block">Checkout Wizard</span>
               <h3 className="text-base font-black text-[#1f2937] uppercase mt-0.5">Split Check Options</h3>
-              <p className="text-xs text-[#6b7280] mt-1">Split check evenly or pay individual seat checks.</p>
+              <p className="text-xs text-[#6b7280] mt-1">Preview even splits or individual seat totals.</p>
             </div>
 
             <div className="space-y-4">
@@ -881,18 +910,16 @@ export function CheckoutView() {
 
               {/* Split By Seat */}
               <div className="space-y-2 border-t border-[#e5e7eb] pt-4">
-                <span className="text-[10px] font-black text-[#1f2937] uppercase block">Pay By Seat Check</span>
+                <span className="text-[10px] font-black text-[#1f2937] uppercase block">Preview By Seat</span>
                 <div className="space-y-2">
                   {Object.entries(seatTotals).map(([seatNumStr, seatSubtotal]) => {
                     const seatNum = parseInt(seatNumStr, 10);
-                    const seatTax = Math.round(seatSubtotal * 0.1);
-                    const seatTotal = seatSubtotal + seatTax;
                     return (
                       <button key={seatNum}
                         onClick={() => { setSelectedSeatFilter(seatNum); setShowSplitModal(false); }}
                         className="w-full bg-white border border-[#e5e7eb] hover:border-[#0f172a] p-3 rounded-xl flex justify-between items-center text-xs transition-colors">
                         <span className="font-black text-[#1f2937]">Seat {seatNum} Check</span>
-                        <span className="font-mono font-bold text-[#0f172a]">${(seatTotal / 100).toFixed(2)} →</span>
+                        <span className="font-mono font-bold text-[#0f172a]">${(seatSubtotal / 100).toFixed(2)} subtotal →</span>
                       </button>
                     );
                   })}

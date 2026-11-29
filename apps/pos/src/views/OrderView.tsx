@@ -424,8 +424,9 @@ export function OrderView() {
                 fireOrder(order.id, {
                   onSuccess: () => {
                     triggerToast('Order sent to kitchen');
-                    setActiveOrder(null);
-                    setView('tables');
+                    if (order.table_number) {
+                      setView('tables');
+                    }
                   },
                 });
               }}

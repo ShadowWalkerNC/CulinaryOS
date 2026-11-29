@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -106,6 +107,118 @@ pub struct OrderRecord {
     pub tax_cents: i64,
     pub total_cents: i64,
     pub paid_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatAllocation {
+    pub seat: u32,
+    pub subtotal_cents: i64,
+    pub tax_cents: i64,
+    pub total_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSplitPlan {
+    pub order_id: String,
+    pub order_revision: String,
+    pub seats: Vec<SeatAllocation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatCashReceipt {
+    pub order_id: String,
+    pub order_revision: String,
+    pub seat: u32,
+    pub paid_cents: i64,
+    pub tendered_cents: i64,
+    #[serde(default, skip_serializing_if = "is_zero_cents")]
+    pub change_cents: i64,
+    pub remaining_cents: i64,
+}
+
+fn is_zero_cents(value: &i64) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSplitProgress {
+    pub plan: SeatSplitPlan,
+    pub paid_seats: BTreeSet<u32>,
+    pub remaining_cents: i64,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSplitCancellation {
+    pub order_id: String,
+    pub order_revision: String,
+    pub manager_id: Uuid,
+    pub reason: String,
+    pub refunded_cents: i64,
+    pub reversed_operations: Vec<String>,
+}
+impl OrderRecord {
+    /// Compute a read-only plan; callers must check its revision before settling.
+    pub fn seat_split_plan(&self) -> Result<SeatSplitPlan, LocalStoreError> {
+        if self.status != OrderStatus::Sent || self.paid_cents != 0 {
+            return Err(LocalStoreError::Conflict("Only unpaid sent orders can be split"));
+        }
+        let mut subtotals = BTreeMap::<u32, i64>::new();
+        for item in &self.items {
+            if item.line_total_cents < 0 {
+                return Err(LocalStoreError::InvalidInput("Negative seat subtotal"));
+            }
+            let subtotal = subtotals.entry(item.seat.max(1)).or_default();
+            *subtotal = subtotal.checked_add(item.line_total_cents)
+                .ok_or(LocalStoreError::InvalidInput("Seat subtotal exceeds supported range"))?;
+        }
+        let computed_subtotal: i128 = subtotals.values().map(|value| i128::from(*value)).sum();
+        if subtotals.len() < 2
+            || self.subtotal_cents <= 0
+            || computed_subtotal != i128::from(self.subtotal_cents)
+            || self.tax_cents < 0
+            || self.subtotal_cents.checked_add(self.tax_cents) != Some(self.total_cents)
+        {
+            return Err(LocalStoreError::InvalidInput("Order totals cannot be allocated by seat"));
+        }
+
+        let subtotal = i128::from(self.subtotal_cents);
+        let mut remaining_tax = self.tax_cents;
+        let mut allocations = Vec::with_capacity(subtotals.len());
+        for (seat, seat_subtotal) in subtotals {
+            let weighted_tax = i128::from(seat_subtotal) * i128::from(self.tax_cents);
+            let tax_cents = (weighted_tax / subtotal) as i64;
+            remaining_tax -= tax_cents;
+            allocations.push((weighted_tax % subtotal, SeatAllocation {
+                seat,
+                subtotal_cents: seat_subtotal,
+                tax_cents,
+                total_cents: seat_subtotal + tax_cents,
+            }));
+        }
+        // Largest remainder, using the seat number to break equal remainders.
+        allocations.sort_by_key(|(remainder, allocation)| (std::cmp::Reverse(*remainder), allocation.seat));
+        let remainder_count = usize::try_from(remaining_tax)
+            .ok()
+            .filter(|count| *count <= allocations.len())
+            .ok_or(LocalStoreError::InvalidInput("Invalid seat tax remainder"))?;
+        for (_, allocation) in allocations.iter_mut().take(remainder_count) {
+            allocation.tax_cents += 1;
+            allocation.total_cents += 1;
+        }
+        allocations.sort_by_key(|(_, allocation)| allocation.seat);
+        let revision = serde_json::to_vec(self).map_err(|_| LocalStoreError::Storage)?;
+        Ok(SeatSplitPlan {
+            order_id: self.id.clone(),
+            order_revision: hex::encode(Sha256::digest(revision)),
+            seats: allocations.into_iter().map(|(_, allocation)| allocation).collect(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
@@ -432,6 +545,14 @@ pub struct StoreState {
     pub tickets: BTreeMap<String, KitchenTicket>,
     pub drawer: CashDrawerSession,
     pub applied_operations: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cash_operation_orders: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_split_plans: BTreeMap<String, SeatSplitPlan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_cash_receipts: BTreeMap<String, SeatCashReceipt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_split_cancellations: BTreeMap<String, SeatSplitCancellation>,
     pub sync_outbox: Vec<serde_json::Value>,
     #[serde(default)]
     pub pantry: BTreeMap<String, PantryItemRecord>,
@@ -528,10 +649,29 @@ struct RawEnvelope {
 pub struct LocalStore {
     path: PathBuf,
     state: StoreState,
+    _writer_lock: File,
+    staff_revision: u64,
+}
+
+/// Snapshot of staff verifiers taken under the store lock, before scrypt.
+/// Verification must run after releasing the lock; `finish_pin_login`
+/// rechecks `revision` and the staff entry before issuing a session.
+#[derive(Debug, Clone)]
+pub struct PinLoginSnapshot {
+    pub revision: u64,
+    pub site_id: Uuid,
+    pub candidates: Vec<StaffMember>,
 }
 
 fn pin_digest(site_id: Uuid, pin: &str) -> String {
     hex::encode(Sha256::digest(format!("{site_id}:{pin}").as_bytes()))
+}
+
+fn pin_matches(pin: &str, legacy_digest: &str, stored: &str) -> bool {
+    if stored.contains(':') {
+        return crate::pin_verifier::verify(pin, stored);
+    }
+    bool::from(stored.as_bytes().ct_eq(legacy_digest.as_bytes()))
 }
 
 pub fn recipe_for_menu_item(menu_item_id: &str) -> Vec<(&'static str, f64)> {
@@ -640,6 +780,10 @@ impl LocalStore {
                 variance_cents: None,
             },
             applied_operations: BTreeSet::new(),
+            cash_operation_orders: BTreeMap::new(),
+            seat_split_plans: BTreeMap::new(),
+            seat_cash_receipts: BTreeMap::new(),
+            seat_split_cancellations: BTreeMap::new(),
             sync_outbox: Vec::new(),
             pantry: BTreeMap::new(),
             purchase_orders: BTreeMap::new(),
@@ -660,9 +804,31 @@ impl LocalStore {
     }
 
     pub fn open_or_init(path: &Path, default_site_id: Uuid) -> Result<Self, LocalStoreError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|_| LocalStoreError::Storage)?;
+        Self::open(path, default_site_id, true)
+    }
+
+    pub fn open_existing(path: &Path) -> Result<Self, LocalStoreError> {
+        Self::open(path, Uuid::nil(), false)
+    }
+
+    fn open(path: &Path, default_site_id: Uuid, create: bool) -> Result<Self, LocalStoreError> {
+        if !create && !path.try_exists().map_err(|_| LocalStoreError::Storage)? {
+            return Err(LocalStoreError::NotFound("Workstation database not found"));
         }
+        if let Some(parent) = path.parent() {
+            if create && !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|_| LocalStoreError::Storage)?;
+            }
+        }
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let writer_lock = OpenOptions::new()
+            .read(true).write(true).create(true).truncate(false)
+            .open(lock_path).map_err(|_| LocalStoreError::Storage)?;
+        writer_lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => LocalStoreError::Conflict("Workstation database is already open"),
+            std::fs::TryLockError::Error(_) => LocalStoreError::Storage,
+        })?;
         if path.exists() {
             let file = File::open(path).map_err(|_| LocalStoreError::Storage)?;
             let raw_env: RawEnvelope = serde_json::from_reader(BufReader::new(file))
@@ -685,16 +851,38 @@ impl LocalStore {
             let mut store = Self {
                 path: path.to_path_buf(),
                 state,
+                _writer_lock: writer_lock,
+                staff_revision: 0,
             };
+            // Older stores only recorded the operation-to-order link in the outbox.
+            for event in &store.state.sync_outbox {
+                if event["type"].as_str() != Some("payment.cash.settled") {
+                    continue;
+                }
+                if let (Some(operation_id), Some(order_id)) =
+                    (event["operationId"].as_str(), event["orderId"].as_str())
+                {
+                    if store.state.applied_operations.contains(operation_id) {
+                        store.state.cash_operation_orders
+                            .entry(operation_id.to_string())
+                            .or_insert_with(|| order_id.to_string());
+                    }
+                }
+            }
             store.ensure_defaults();
             let _ = store.save();
             return Ok(store);
         }
 
+        if !create {
+            return Err(LocalStoreError::NotFound("Workstation database not found"));
+        }
         let state = Self::default_state(default_site_id);
         let mut store = Self {
             path: path.to_path_buf(),
             state,
+            _writer_lock: writer_lock,
+            staff_revision: 0,
         };
         store.ensure_defaults();
         store.save()?;
@@ -735,16 +923,88 @@ impl LocalStore {
     }
 
     pub fn authenticate_pin(&self, pin: &str) -> Result<StaffMember, LocalStoreError> {
+        let snapshot = self.snapshot_pin_login(pin)?;
+        Self::verify_pin_snapshot(pin, &snapshot)
+    }
+
+    pub fn authenticate_and_upgrade_pin(&mut self, pin: &str) -> Result<StaffMember, LocalStoreError> {
+        let snapshot = self.snapshot_pin_login(pin)?;
+        let staff = Self::verify_pin_snapshot(pin, &snapshot)?;
+        self.finish_pin_login(&snapshot, &staff, pin)
+    }
+
+    /// Clone staff verifiers + revision under the caller's lock. No scrypt.
+    pub fn snapshot_pin_login(&self, pin: &str) -> Result<PinLoginSnapshot, LocalStoreError> {
         if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
             return Err(LocalStoreError::InvalidInput("PIN must be 4-8 digits"));
         }
-        let target = pin_digest(self.state.site_id, pin);
-        self.state
-            .staff
+        Ok(PinLoginSnapshot {
+            revision: self.staff_revision,
+            site_id: self.state.site_id,
+            candidates: self.state.staff.clone(),
+        })
+    }
+
+    /// Run scrypt verification without holding the store lock.
+    pub fn verify_pin_snapshot(
+        pin: &str,
+        snapshot: &PinLoginSnapshot,
+    ) -> Result<StaffMember, LocalStoreError> {
+        if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(LocalStoreError::InvalidInput("PIN must be 4-8 digits"));
+        }
+        let target = pin_digest(snapshot.site_id, pin);
+        snapshot
+            .candidates
             .iter()
-            .find(|s| s.pin_digest == target)
+            .find(|s| pin_matches(pin, &target, &s.pin_digest))
             .cloned()
             .ok_or(LocalStoreError::Unauthorized)
+    }
+
+    /// Recheck revision/staff unchanged, then lazy-upgrade legacy hashes.
+    pub fn finish_pin_login(
+        &mut self,
+        snapshot: &PinLoginSnapshot,
+        authenticated: &StaffMember,
+        pin: &str,
+    ) -> Result<StaffMember, LocalStoreError> {
+        if self.staff_revision != snapshot.revision {
+            return Err(LocalStoreError::Conflict(
+                "Staff directory changed during authentication",
+            ));
+        }
+        let current = self
+            .state
+            .staff
+            .iter()
+            .find(|s| s.id == authenticated.id)
+            .ok_or(LocalStoreError::Conflict(
+                "Staff directory changed during authentication",
+            ))?;
+        let snapshotted = snapshot
+            .candidates
+            .iter()
+            .find(|s| s.id == authenticated.id)
+            .ok_or(LocalStoreError::Conflict(
+                "Staff directory changed during authentication",
+            ))?;
+        if current.pin_digest != snapshotted.pin_digest
+            || current.pin_digest != authenticated.pin_digest
+            || self.state.staff.len() != snapshot.candidates.len()
+        {
+            return Err(LocalStoreError::Conflict(
+                "Staff directory changed during authentication",
+            ));
+        }
+        if current.pin_digest.contains(':') || matches!(pin, "1234" | "5678") {
+            return Ok(current.clone());
+        }
+        self.update_staff(authenticated.id, None, None, Some(pin.to_owned()))
+    }
+
+    pub fn staff_revision(&self) -> u64 {
+        self.staff_revision
     }
 
     pub fn list_menu(&self) -> Vec<MenuItem> {
@@ -759,6 +1019,37 @@ impl LocalStore {
         self.state.orders.get(order_id).cloned()
     }
 
+    /// Return the original allocation and current balance after a partial payment.
+    pub fn seat_split_progress(&self, order_id: &str) -> Result<SeatSplitProgress, LocalStoreError> {
+        let order = self
+            .state
+            .orders
+            .get(order_id)
+            .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        let plan = match self.state.seat_split_plans.get(order_id) {
+            Some(plan) => plan.clone(),
+            None => order.seat_split_plan()?,
+        };
+        let paid_seats = self
+            .state
+            .seat_cash_receipts
+            .values()
+            .filter(|receipt| receipt.order_id == order_id && order.status != OrderStatus::Voided)
+            .map(|receipt| receipt.seat)
+            .collect();
+        let remaining_cents = order
+            .total_cents
+            .checked_sub(order.paid_cents)
+            .filter(|balance| *balance >= 0)
+            .ok_or(LocalStoreError::Conflict("Invalid order balance"))?;
+        Ok(SeatSplitProgress {
+            plan,
+            paid_seats,
+            remaining_cents: if order.status == OrderStatus::Voided { 0 } else { remaining_cents },
+            cancelled: order.status == OrderStatus::Voided,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_line_item(
         &mut self,
@@ -771,6 +1062,7 @@ impl LocalStore {
         seat: u32,
         course: u32,
     ) -> Result<OrderLineItem, LocalStoreError> {
+        self.ensure_order_has_no_split(order_id)?;
         if qty <= 0 {
             return Err(LocalStoreError::InvalidInput("Quantity must be >= 1"));
         }
@@ -899,6 +1191,7 @@ impl LocalStore {
         &mut self,
         order_id: &str,
     ) -> Result<Vec<KitchenTicket>, LocalStoreError> {
+        self.ensure_order_has_no_split(order_id)?;
         let order = self
             .state
             .orders
@@ -1012,6 +1305,206 @@ impl LocalStore {
         Ok(updated)
     }
 
+    fn ensure_order_has_no_split(&self, order_id: &str) -> Result<(), LocalStoreError> {
+        if self.state.seat_split_plans.contains_key(order_id) {
+            return Err(LocalStoreError::Conflict("Order is locked by seat settlement"));
+        }
+        Ok(())
+    }
+
+    fn ensure_seat_payments_complete(&self) -> Result<(), LocalStoreError> {
+        if self.state.seat_split_plans.keys().any(|id| {
+            self.state.orders.get(id).is_none_or(|order| {
+                !matches!(order.status, OrderStatus::Paid | OrderStatus::Voided)
+            })
+        }) {
+            return Err(LocalStoreError::Conflict("Complete open seat payments before drawer close"));
+        }
+        Ok(())
+    }
+
+    pub fn settle_seat_cash(
+        &mut self,
+        operation_id: &str,
+        order_id: &str,
+        order_revision: &str,
+        seat: u32,
+        tendered_cents: i64,
+    ) -> Result<SeatCashReceipt, LocalStoreError> {
+        if operation_id.trim().is_empty() {
+            return Err(LocalStoreError::InvalidInput("Idempotency operation_id is required"));
+        }
+        if let Some(receipt) = self.state.seat_cash_receipts.get(operation_id) {
+            if receipt.order_id == order_id
+                && receipt.order_revision == order_revision
+                && receipt.seat == seat
+                && receipt.tendered_cents == tendered_cents
+            {
+                if self.state.orders.get(order_id).is_some_and(|order| order.status == OrderStatus::Voided) {
+                    return Err(LocalStoreError::Conflict("Seat settlement was cancelled"));
+                }
+                return Ok(receipt.clone());
+            }
+            return Err(LocalStoreError::Conflict("Cash operation has different settlement details"));
+        }
+        if self.state.applied_operations.contains(operation_id)
+            || self.state.seat_split_cancellations.contains_key(operation_id)
+            || self.state.drawer.closed
+        {
+            return Err(LocalStoreError::Conflict("Operation already used or drawer closed"));
+        }
+        let order = self.state.orders.get(order_id)
+            .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        let existing_plan = self.state.seat_split_plans.get(order_id);
+        let new_plan = existing_plan.is_none();
+        let plan = match existing_plan {
+            Some(plan) => plan.clone(),
+            None => order.seat_split_plan()?,
+        };
+        if plan.order_revision != order_revision || order.status != OrderStatus::Sent {
+            return Err(LocalStoreError::Conflict("Seat plan is stale or order is closed"));
+        }
+        if self.state.seat_cash_receipts.values().any(|receipt| {
+            receipt.order_id == order_id && receipt.seat == seat
+        }) {
+            return Err(LocalStoreError::Conflict("Seat is already paid"));
+        }
+        let allocation = plan.seats.iter().find(|allocation| allocation.seat == seat)
+            .ok_or(LocalStoreError::NotFound("Seat not found"))?;
+        let amount = allocation.total_cents;
+        if amount <= 0 || tendered_cents < amount {
+            return Err(LocalStoreError::InvalidInput("Seat requires a positive balance and sufficient tender"));
+        }
+        let remaining_cents = order.total_cents.checked_sub(order.paid_cents)
+            .and_then(|remaining| remaining.checked_sub(amount))
+            .filter(|remaining| *remaining >= 0)
+            .ok_or(LocalStoreError::Conflict("Seat amount exceeds outstanding balance"))?;
+        let previous_cash_sales = self.state.drawer.cash_sales_cents;
+        let cash_sales = previous_cash_sales.checked_add(amount)
+            .ok_or(LocalStoreError::InvalidInput("Drawer cash exceeds supported range"))?;
+        let receipt = SeatCashReceipt {
+            order_id: order_id.to_string(),
+            order_revision: order_revision.to_string(),
+            seat,
+            paid_cents: amount,
+            tendered_cents,
+            change_cents: tendered_cents - amount,
+            remaining_cents,
+        };
+        let mut updated = order.clone();
+        let previous_order = order.clone();
+        updated.paid_cents = updated.total_cents - remaining_cents;
+        if remaining_cents == 0 {
+            updated.status = OrderStatus::Paid;
+        }
+        self.state.orders.insert(order_id.to_string(), updated);
+        self.state.drawer.cash_sales_cents = cash_sales;
+        if new_plan {
+            self.state.seat_split_plans.insert(order_id.to_string(), plan);
+        }
+        self.state.seat_cash_receipts.insert(operation_id.to_string(), receipt.clone());
+        self.state.sync_outbox.push(serde_json::json!({
+            "type": "payment.cash.seat_settled",
+            "operationId": operation_id,
+            "receipt": receipt,
+        }));
+        if let Err(error) = self.save() {
+            self.state.orders.insert(order_id.to_string(), previous_order);
+            self.state.drawer.cash_sales_cents = previous_cash_sales;
+            if new_plan {
+                self.state.seat_split_plans.remove(order_id);
+            }
+            self.state.seat_cash_receipts.remove(operation_id);
+            self.state.sync_outbox.pop();
+            return Err(error);
+        }
+        Ok(receipt)
+    }
+
+    pub fn cancel_partial_seat_split(
+        &mut self,
+        operation_id: &str,
+        order_id: &str,
+        order_revision: &str,
+        manager_pin: &str,
+        reason: &str,
+    ) -> Result<SeatSplitCancellation, LocalStoreError> {
+        let manager = self.authenticate_pin(manager_pin)?;
+        if !manager.role.is_management_or_supervisor() {
+            return Err(LocalStoreError::Forbidden("Manager authorization required"));
+        }
+        let reason = reason.trim();
+        if operation_id.trim().is_empty() || reason.is_empty() || reason.len() > 500 {
+            return Err(LocalStoreError::InvalidInput("Operation ID and cancellation reason required"));
+        }
+        if let Some(receipt) = self.state.seat_split_cancellations.get(operation_id) {
+            if receipt.order_id == order_id && receipt.order_revision == order_revision
+                && receipt.manager_id == manager.id && receipt.reason == reason
+            {
+                return Ok(receipt.clone());
+            }
+            return Err(LocalStoreError::Conflict("Cancellation operation has different details"));
+        }
+        if self.state.applied_operations.contains(operation_id)
+            || self.state.seat_cash_receipts.contains_key(operation_id)
+            || self.state.drawer.closed
+        {
+            return Err(LocalStoreError::Conflict("Operation already used or drawer closed"));
+        }
+        let order = self.state.orders.get(order_id)
+            .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        let plan = self.state.seat_split_plans.get(order_id)
+            .ok_or(LocalStoreError::Conflict("Order has no seat settlement"))?;
+        if plan.order_revision != order_revision || order.status != OrderStatus::Sent
+            || order.paid_cents <= 0 || order.paid_cents >= order.total_cents
+        {
+            return Err(LocalStoreError::Conflict("Only an unfinished seat settlement can be cancelled"));
+        }
+        let mut reversed_operations = Vec::new();
+        let mut refunded_cents = 0_i64;
+        for (id, receipt) in &self.state.seat_cash_receipts {
+            if receipt.order_id == order_id {
+                refunded_cents = refunded_cents.checked_add(receipt.paid_cents)
+                    .ok_or(LocalStoreError::Conflict("Invalid seat receipt balance"))?;
+                reversed_operations.push(id.clone());
+            }
+        }
+        if refunded_cents != order.paid_cents {
+            return Err(LocalStoreError::Conflict("Seat receipts do not match order balance"));
+        }
+        let previous_cash_sales = self.state.drawer.cash_sales_cents;
+        let cash_sales = previous_cash_sales.checked_sub(refunded_cents)
+            .ok_or(LocalStoreError::Conflict("Drawer cash exceeds supported range"))?;
+        let receipt = SeatSplitCancellation {
+            order_id: order_id.to_string(),
+            order_revision: order_revision.to_string(),
+            manager_id: manager.id,
+            reason: reason.to_string(),
+            refunded_cents,
+            reversed_operations,
+        };
+        let previous_order = order.clone();
+        let mut cancelled = previous_order.clone();
+        cancelled.paid_cents = 0;
+        cancelled.status = OrderStatus::Voided;
+        self.state.orders.insert(order_id.to_string(), cancelled);
+        self.state.drawer.cash_sales_cents = cash_sales;
+        self.state.seat_split_cancellations.insert(operation_id.to_string(), receipt.clone());
+        self.state.sync_outbox.push(serde_json::json!({
+            "type": "payment.cash.split_cancelled",
+            "operationId": operation_id,
+            "receipt": receipt,
+        }));
+        if let Err(error) = self.save() {
+            self.state.orders.insert(order_id.to_string(), previous_order);
+            self.state.drawer.cash_sales_cents = previous_cash_sales;
+            self.state.seat_split_cancellations.remove(operation_id);
+            self.state.sync_outbox.pop();
+            return Err(error);
+        }
+        Ok(receipt)
+    }
+
     pub fn settle_cash_order(
         &mut self,
         operation_id: &str,
@@ -1023,13 +1516,33 @@ impl LocalStore {
                 "Idempotency operation_id is required",
             ));
         }
+        if self.state.seat_split_plans.contains_key(order_id)
+            || self.state.seat_cash_receipts.contains_key(operation_id)
+            || self.state.seat_split_cancellations.contains_key(operation_id)
+        {
+            return Err(LocalStoreError::Conflict("Order or operation belongs to seat settlement"));
+        }
         if self.state.applied_operations.contains(operation_id) {
+            let original_order = self
+                .state
+                .cash_operation_orders
+                .get(operation_id)
+                .map(String::as_str);
+            if original_order != Some(order_id) {
+                // A drained legacy event leaves no evidence of which order was paid.
+                return Err(LocalStoreError::Conflict(
+                    "Cash operation cannot be replayed for this order",
+                ));
+            }
             return self
                 .state
                 .orders
                 .get(order_id)
                 .cloned()
                 .ok_or(LocalStoreError::NotFound("Order not found"));
+        }
+        if self.state.drawer.closed {
+            return Err(LocalStoreError::Conflict("Drawer is closed"));
         }
         let order = self
             .state
@@ -1044,30 +1557,52 @@ impl LocalStore {
                 "Tendered cash cents is less than authoritative order total",
             ));
         }
+        let previous_order = order.clone();
+        let previous_cash_sales = self.state.drawer.cash_sales_cents;
+        let cash_sales = previous_cash_sales.checked_add(order.total_cents)
+            .ok_or(LocalStoreError::InvalidInput("Drawer cash exceeds supported range"))?;
         order.paid_cents = order.total_cents;
         order.status = OrderStatus::Paid;
         let settled = order.clone();
-        self.state.drawer.cash_sales_cents += settled.total_cents;
+        self.state.drawer.cash_sales_cents = cash_sales;
         self.state
             .applied_operations
             .insert(operation_id.to_string());
+        self.state
+            .cash_operation_orders
+            .insert(operation_id.to_string(), order_id.to_string());
         self.state.sync_outbox.push(serde_json::json!({
             "type": "payment.cash.settled",
             "operationId": operation_id,
             "orderId": settled.id,
             "amountCents": settled.total_cents
         }));
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.state.orders.insert(order_id.to_string(), previous_order);
+            self.state.drawer.cash_sales_cents = previous_cash_sales;
+            self.state.applied_operations.remove(operation_id);
+            self.state.cash_operation_orders.remove(operation_id);
+            self.state.sync_outbox.pop();
+            return Err(error);
+        }
         Ok(settled)
     }
 
     pub fn close_drawer(&mut self, counted_cents: i64) -> Result<CashDrawerSession, LocalStoreError> {
+        self.ensure_seat_payments_complete()?;
         if counted_cents < 0 {
             return Err(LocalStoreError::InvalidInput(
                 "Counted cents cannot be negative",
             ));
         }
+        if self.state.drawer.closed {
+            if self.state.drawer.counted_cents == Some(counted_cents) {
+                return Ok(self.state.drawer.clone());
+            }
+            return Err(LocalStoreError::Conflict("Drawer was closed with a different count"));
+        }
         let expected = self.state.drawer.opening_cents + self.state.drawer.cash_sales_cents;
+        let previous_drawer = self.state.drawer.clone();
         self.state.drawer.closed = true;
         self.state.drawer.counted_cents = Some(counted_cents);
         self.state.drawer.variance_cents = Some(counted_cents - expected);
@@ -1079,13 +1614,24 @@ impl LocalStore {
             "countedCents": counted_cents,
             "varianceCents": counted_cents - expected
         }));
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.state.drawer = previous_drawer;
+            self.state.sync_outbox.pop();
+            return Err(error);
+        }
         Ok(closed)
+    }
+
+    pub fn is_drawer_closed(&self) -> bool {
+        self.state.drawer.closed
     }
 
     pub fn drain_sync_outbox(&mut self) -> Result<Vec<serde_json::Value>, LocalStoreError> {
         let events = std::mem::take(&mut self.state.sync_outbox);
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.state.sync_outbox = events;
+            return Err(error);
+        }
         Ok(events)
     }
 
@@ -1141,6 +1687,20 @@ impl LocalStore {
         tax_rate_bps: i64,
         load_sample_data: bool,
     ) -> Result<(), LocalStoreError> {
+        let owner_digest = if let Some(pin) = owner_pin.as_deref() {
+            if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
+            }
+            let legacy_digest = pin_digest(self.state.site_id, pin);
+            if self.state.staff.iter().skip(1).any(|staff| {
+                pin_matches(pin, &legacy_digest, &staff.pin_digest)
+            }) {
+                return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
+            }
+            Some(crate::pin_verifier::create(pin).ok_or(LocalStoreError::Storage)?)
+        } else {
+            None
+        };
         self.state.setup_completed = true;
         self.state.restaurant_name = if restaurant_name.trim().is_empty() {
             "Alley Katz Taproom & Kitchen".to_string()
@@ -1152,15 +1712,19 @@ impl LocalStore {
         self.state.tables_count = tables_count;
         self.state.tax_rate_bps = tax_rate_bps.clamp(0, 2500);
 
+        let mut staff_touched = false;
         if let Some(staff_owner) = self.state.staff.first_mut() {
             if !owner_name.trim().is_empty() {
                 staff_owner.display_name = owner_name.trim().to_string();
+                staff_touched = true;
             }
-            if let Some(pin) = owner_pin {
-                if (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit()) {
-                    staff_owner.pin_digest = pin_digest(self.state.site_id, &pin);
-                }
+            if let Some(digest) = owner_digest {
+                staff_owner.pin_digest = digest;
+                staff_touched = true;
             }
+        }
+        if staff_touched {
+            self.staff_revision = self.staff_revision.wrapping_add(1);
         }
 
         if load_sample_data && self.state.orders.is_empty() {
@@ -1542,6 +2106,25 @@ impl LocalStore {
         self.state.staff.clone()
     }
 
+    pub(crate) fn staff_by_id(&self, id: Uuid) -> Option<&StaffMember> {
+        self.state.staff.iter().find(|staff| staff.id == id)
+    }
+
+    pub fn rotate_factory_owner_pin(&mut self, new_pin: String) -> Result<(), LocalStoreError> {
+        if !(4..=8).contains(&new_pin.len())
+            || !new_pin.bytes().all(|byte| byte.is_ascii_digit())
+            || matches!(new_pin.as_str(), "1234" | "5678")
+        {
+            return Err(LocalStoreError::InvalidInput("Choose a non-default PIN with 4–8 digits"));
+        }
+        let owner = self.authenticate_pin("1234")?;
+        if owner.role != StaffRole::Owner {
+            return Err(LocalStoreError::Forbidden("No factory owner credential to rotate"));
+        }
+        self.update_staff(owner.id, None, None, Some(new_pin))?;
+        Ok(())
+    }
+
     pub fn add_staff(
         &mut self,
         name: String,
@@ -1549,11 +2132,11 @@ impl LocalStore {
         pin: String,
         has_hiring_firing: bool,
     ) -> Result<StaffMember, LocalStoreError> {
-        if pin.len() < 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
+        if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
         }
         let digest = pin_digest(self.state.site_id, &pin);
-        if self.state.staff.iter().any(|s| s.pin_digest == digest) {
+        if self.state.staff.iter().any(|s| pin_matches(&pin, &digest, &s.pin_digest)) {
             return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
         }
         let id = Uuid::new_v4();
@@ -1562,10 +2145,14 @@ impl LocalStore {
             display_name: name,
             role,
             has_hiring_firing_authority: has_hiring_firing,
-            pin_digest: digest,
+            pin_digest: crate::pin_verifier::create(&pin).ok_or(LocalStoreError::Storage)?,
         };
         self.state.staff.push(member.clone());
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.state.staff.pop();
+            return Err(error);
+        }
+        self.staff_revision = self.staff_revision.wrapping_add(1);
         Ok(member)
     }
 
@@ -1577,12 +2164,20 @@ impl LocalStore {
         pin: Option<String>,
     ) -> Result<StaffMember, LocalStoreError> {
         let site_id = self.state.site_id;
-        let member = self
+        let index = self
             .state
             .staff
-            .iter_mut()
-            .find(|s| s.id == staff_id)
+            .iter()
+            .position(|s| s.id == staff_id)
             .ok_or(LocalStoreError::NotFound("Staff member not found"))?;
+        let previous = self.state.staff[index].clone();
+        if previous.role == StaffRole::Owner
+            && role.as_ref().is_some_and(|role| *role != StaffRole::Owner)
+            && !self.state.staff.iter().any(|staff| staff.id != staff_id && staff.role == StaffRole::Owner)
+        {
+            return Err(LocalStoreError::Conflict("The last owner must keep the owner role"));
+        }
+        let mut member = previous.clone();
         if let Some(n) = name {
             if !n.trim().is_empty() {
                 member.display_name = n.trim().to_string();
@@ -1592,21 +2187,47 @@ impl LocalStore {
             member.role = r;
         }
         if let Some(p) = pin {
-            if p.len() >= 4 && p.chars().all(|c| c.is_ascii_digit()) {
-                member.pin_digest = pin_digest(site_id, &p);
+            if !(4..=8).contains(&p.len()) || !p.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
             }
+            let digest = pin_digest(site_id, &p);
+            if self.state.staff.iter().any(|staff| staff.id != staff_id && pin_matches(&p, &digest, &staff.pin_digest)) {
+                return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
+            }
+            member.pin_digest = crate::pin_verifier::create(&p).ok_or(LocalStoreError::Storage)?;
         }
-        let result = member.clone();
-        self.save()?;
-        Ok(result)
+        self.state.staff[index] = member.clone();
+        if let Err(error) = self.save() {
+            self.state.staff[index] = previous;
+            return Err(error);
+        }
+        self.staff_revision = self.staff_revision.wrapping_add(1);
+        Ok(member)
     }
 
     pub fn verify_manager_pin(&self, pin: &str) -> bool {
-        let digest = pin_digest(self.state.site_id, pin);
+        self.authenticate_manager_for_close(pin).is_ok()
+    }
+
+    pub fn authenticate_manager_for_close(&self, credential: &str) -> Result<StaffMember, LocalStoreError> {
+        self.authenticate_pin(credential.trim())
+            .ok()
+            .filter(|staff| staff.role.is_management_or_supervisor())
+            .ok_or(LocalStoreError::Forbidden("Manager authorization required to close shift"))
+    }
+
+    pub fn staff_display_name(&self, staff_id: &str) -> Option<String> {
+        let trimmed = staff_id.trim();
+        if let Ok(uuid) = Uuid::parse_str(trimmed) {
+            if let Some(member) = self.state.staff.iter().find(|s| s.id == uuid) {
+                return Some(member.display_name.clone());
+            }
+        }
         self.state
             .staff
             .iter()
-            .any(|s| s.pin_digest == digest && s.role.is_management_or_supervisor())
+            .find(|s| s.id.to_string() == trimmed)
+            .map(|s| s.display_name.clone())
     }
 
     // Menu & 86 Item Controls
@@ -1730,18 +2351,21 @@ impl LocalStore {
     }
 
     pub fn hire_applicant(&mut self, id: &str, role: StaffRole, pin: &str) -> Result<StaffMember, LocalStoreError> {
-        let name = {
-            let app = self
-                .state
-                .talent_applications
-                .iter_mut()
-                .find(|a| a.id == id)
-                .ok_or(LocalStoreError::NotFound("Applicant not found"))?;
-            app.stage = "hired".to_string();
-            app.name.clone()
-        };
-        let staff = self.add_staff(name, role, pin.to_string(), false)?;
-        Ok(staff)
+        let index = self.state.talent_applications.iter().position(|app| app.id == id)
+            .ok_or(LocalStoreError::NotFound("Applicant not found"))?;
+        let app = &self.state.talent_applications[index];
+        if app.stage == "hired" {
+            return Err(LocalStoreError::Conflict("Applicant is already hired"));
+        }
+        let name = app.name.clone();
+        let previous_stage = std::mem::replace(&mut self.state.talent_applications[index].stage, "hired".into());
+        match self.add_staff(name, role, pin.to_string(), false) {
+            Ok(staff) => Ok(staff),
+            Err(error) => {
+                self.state.talent_applications[index].stage = previous_stage;
+                Err(error)
+            }
+        }
     }
 
     pub fn list_talent_jobs(&self) -> Vec<TalentJobRecord> {
@@ -1874,6 +2498,11 @@ impl LocalStore {
 
     // Z-Report & Cash Drawer Operations
     pub fn get_z_report(&self) -> ZReportSummaryRecord {
+        if self.state.drawer.closed {
+            if let Some(existing) = self.state.z_reports.last() {
+                return existing.clone();
+            }
+        }
         let gross_sales_cents: i64 = self.state.orders.values().map(|o| o.subtotal_cents).sum();
         let net_sales_cents = gross_sales_cents;
         let tax_collected_cents: i64 = self.state.orders.values().map(|o| o.tax_cents).sum();
@@ -1909,15 +2538,29 @@ impl LocalStore {
     }
 
     pub fn close_z_report(&mut self, staff_id: &str, counted_cash_cents: i64) -> Result<ZReportSummaryRecord, LocalStoreError> {
+        self.ensure_seat_payments_complete()?;
+        if counted_cash_cents < 0 {
+            return Err(LocalStoreError::InvalidInput("Counted cents cannot be negative"));
+        }
+        if self.state.drawer.closed {
+            if let Some(existing) = self.state.z_reports.last() {
+                return Ok(existing.clone());
+            }
+        }
         let mut report = self.get_z_report();
         report.actual_cash_cents = counted_cash_cents;
         report.cash_variance_cents = counted_cash_cents - report.expected_cash_cents;
         report.closed_by_staff_id = staff_id.to_string();
+        let previous_drawer = self.state.drawer.clone();
         self.state.drawer.closed = true;
         self.state.drawer.counted_cents = Some(counted_cash_cents);
         self.state.drawer.variance_cents = Some(report.cash_variance_cents);
         self.state.z_reports.push(report.clone());
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.state.drawer = previous_drawer;
+            self.state.z_reports.pop();
+            return Err(error);
+        }
         Ok(report)
     }
 
@@ -1928,6 +2571,7 @@ impl LocalStore {
     }
 
     pub fn void_order(&mut self, order_id: &str) -> Result<OrderRecord, LocalStoreError> {
+        self.ensure_order_has_no_split(order_id)?;
         let order = self
             .state
             .orders
@@ -1944,6 +2588,7 @@ impl LocalStore {
         order_id: &str,
         item_id: &str,
     ) -> Result<OrderRecord, LocalStoreError> {
+        self.ensure_order_has_no_split(order_id)?;
         let order = self
             .state
             .orders
@@ -2289,13 +2934,13 @@ impl LocalStore {
     }
 
     pub fn reset_for_first_run(&mut self) -> Result<(), LocalStoreError> {
-        let site_id = self.state.site_id;
-        let path = self.path.clone();
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+        let fresh = Self::default_state(self.state.site_id);
+        let previous = std::mem::replace(&mut self.state, fresh);
+        self.ensure_defaults();
+        if let Err(error) = self.save() {
+            self.state = previous;
+            return Err(error);
         }
-        let fresh = Self::open_or_init(&path, site_id)?;
-        self.state = fresh.state;
         Ok(())
     }
 }
@@ -2418,6 +3063,273 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_pin_upgrades_only_after_successful_authentication() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("upgrade.db");
+        let site = Uuid::from_u128(42);
+        let mut store = LocalStore::open_or_init(&path, site).unwrap();
+        let legacy = pin_digest(site, "8492");
+        store.state.staff[0].pin_digest = legacy.clone();
+        let owner = store.state.staff[0].id;
+        store.save().unwrap();
+        assert!(store.authenticate_and_upgrade_pin("8493").is_err());
+        assert_eq!(store.state.staff[0].pin_digest, legacy);
+        let upgraded = store.authenticate_and_upgrade_pin("8492").unwrap();
+        assert_eq!(upgraded.id, owner);
+        assert!(upgraded.pin_digest.contains(':'));
+        assert_ne!(upgraded.pin_digest, legacy);
+        drop(store);
+
+        let reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.authenticate_pin("8492").unwrap().id, owner);
+        assert_eq!(reopened.authenticate_pin("5678").unwrap().role, StaffRole::Server);
+    }
+
+    #[test]
+    fn pin_login_rejects_when_staff_revision_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("revision.db");
+        let site = Uuid::from_u128(43);
+        let mut store = LocalStore::open_or_init(&path, site).unwrap();
+        let snapshot = store.snapshot_pin_login("1234").unwrap();
+        let authenticated = LocalStore::verify_pin_snapshot("1234", &snapshot).unwrap();
+        store
+            .add_staff(
+                "New Hire".to_string(),
+                StaffRole::Server,
+                "9999".to_string(),
+                false,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.finish_pin_login(&snapshot, &authenticated, "1234"),
+            Err(LocalStoreError::Conflict(_))
+        ));
+        let fresh = store.snapshot_pin_login("1234").unwrap();
+        let fresh_auth = LocalStore::verify_pin_snapshot("1234", &fresh).unwrap();
+        assert!(store.finish_pin_login(&fresh, &fresh_auth, "1234").is_ok());
+    }
+
+    #[test]
+    fn factory_pin_rotation_preserves_orders_and_requires_exclusive_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rotation.db");
+        let site = Uuid::from_u128(42);
+        assert!(matches!(LocalStore::open_existing(&path), Err(LocalStoreError::NotFound(_))));
+        assert!(!path.exists());
+        assert!(!directory.path().join("rotation.db.lock").exists());
+        let mut store = LocalStore::open_or_init(&path, site).unwrap();
+        let order = store.create_order(None, "Test".into(), vec![
+            ("item-caesar".into(), 1, 1, 1),
+        ]).unwrap();
+        let owner = store.authenticate_pin("1234").unwrap();
+        assert!(matches!(LocalStore::open_existing(&path), Err(LocalStoreError::Conflict(_))));
+        assert!(store.rotate_factory_owner_pin("5678".into()).is_err());
+        store.rotate_factory_owner_pin("8492".into()).unwrap();
+        drop(store);
+
+        let mut reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.authenticate_pin("8492").unwrap().id, owner.id);
+        assert!(reopened.authenticate_pin("1234").is_err());
+        assert!(reopened.rotate_factory_owner_pin("8493".into()).is_err());
+        assert_eq!(reopened.get_order(&order.id).unwrap().total_cents, order.total_cents);
+        assert_eq!(reopened.list_staff().len(), 2);
+    }
+
+    #[test]
+    fn manager_cancels_partial_seat_payment_once_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("culinaryos.db");
+        let site = Uuid::from_u128(42);
+        let mut store = LocalStore::open_or_init(&path, site).unwrap();
+        let order = store.create_order(None, "Split".into(), vec![
+            ("item-caesar".into(), 1, 1, 1),
+            ("item-caesar".into(), 1, 2, 1),
+        ]).unwrap();
+        let id = &order.id;
+        store.send_order_to_kitchen(id).unwrap();
+        let plan = store.seat_split_progress(id).unwrap().plan;
+        let revision = &plan.order_revision;
+        let amount = plan.seats[0].total_cents;
+        store.settle_seat_cash("tender", id, revision, 1, amount + 100).unwrap();
+        assert!(matches!(
+            store.cancel_partial_seat_split("cancel", id, revision, "5678", "Guest left"),
+            Err(LocalStoreError::Forbidden(_))
+        ));
+        assert!(store.cancel_partial_seat_split("cancel", id, "stale", "1234", "Guest left").is_err());
+        let before = serde_json::to_value(&store.state).unwrap();
+        store.path = dir.path().join("blocked");
+        fs::create_dir(&store.path).unwrap();
+        assert!(matches!(
+            store.cancel_partial_seat_split("cancel", id, revision, "1234", "Guest left"),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+        store.path = path.clone();
+        let cancellation = store.cancel_partial_seat_split("cancel", id, revision, "1234", "Guest left").unwrap();
+        assert_eq!(cancellation.refunded_cents, amount);
+        assert_eq!(cancellation.reversed_operations, ["tender"]);
+        drop(store);
+
+        let mut reopened = LocalStore::open_or_init(&path, site).unwrap();
+        assert_eq!(
+            reopened.cancel_partial_seat_split("cancel", id, revision, "1234", "Guest left").unwrap(),
+            cancellation
+        );
+        assert!(reopened.cancel_partial_seat_split("second", id, revision, "1234", "Guest left").is_err());
+        assert!(reopened.settle_seat_cash("tender", id, revision, 1, amount + 100).is_err());
+        let progress = reopened.seat_split_progress(id).unwrap();
+        assert!(progress.cancelled);
+        assert!(progress.paid_seats.is_empty());
+        assert_eq!(progress.remaining_cents, 0);
+        assert_eq!(reopened.state.drawer.cash_sales_cents, 0);
+        assert_eq!(reopened.state.seat_cash_receipts.len(), 1);
+        assert_eq!(reopened.close_drawer(20_000).unwrap().variance_cents, Some(0));
+        let pending_events = reopened.pending_outbox_len();
+        assert!(reopened.close_drawer(20_000).is_ok());
+        assert!(reopened.close_drawer(20_001).is_err());
+        assert_eq!(reopened.pending_outbox_len(), pending_events);
+    }
+
+    #[test]
+    fn seat_cash_receipts_survive_restart_and_close_only_at_zero_balance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("culinaryos.db");
+        let site = Uuid::from_u128(42);
+        let mut store = LocalStore::open_or_init(&path, site).unwrap();
+        let order = store.create_order(None, "Split".into(), vec![
+            ("item-caesar".into(), 1, 1, 1),
+            ("item-caesar".into(), 1, 2, 1),
+        ]).unwrap();
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let plan = store.get_order(&order.id).unwrap().seat_split_plan().unwrap();
+        let revision = &plan.order_revision;
+        let first = plan.seats[0].total_cents;
+        let second = plan.seats[1].total_cents;
+        assert!(store.settle_seat_cash("seat-1", &order.id, "stale", 1, first).is_err());
+        let blocked = dir.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        store.path = blocked;
+        assert!(matches!(
+            store.settle_seat_cash("seat-1", &order.id, revision, 1, first),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(store.state.drawer.cash_sales_cents, 0);
+        assert!(store.state.seat_split_plans.is_empty());
+        assert!(store.state.seat_cash_receipts.is_empty());
+        store.path = path.clone();
+        let tendered = first + 100;
+        let receipt = store.settle_seat_cash("seat-1", &order.id, revision, 1, tendered).unwrap();
+        assert_eq!(receipt.remaining_cents, second);
+        assert_eq!(receipt.change_cents, 100);
+        assert_eq!(store.get_order(&order.id).unwrap().status, OrderStatus::Sent);
+        assert!(store.settle_cash_order("whole", &order.id, order.total_cents).is_err());
+        assert!(store.void_order(&order.id).is_err());
+        assert!(store.close_drawer(20_000).is_err());
+        drop(store);
+
+        let mut reopened = LocalStore::open_or_init(&path, site).unwrap();
+        let progress = reopened.seat_split_progress(&order.id).unwrap();
+        assert_eq!(progress.plan, plan);
+        assert_eq!(progress.paid_seats, BTreeSet::from([1]));
+        assert_eq!(progress.remaining_cents, second);
+        assert_eq!(reopened.settle_seat_cash("seat-1", &order.id, revision, 1, tendered).unwrap(), receipt);
+        assert!(reopened.settle_seat_cash("seat-1", &order.id, revision, 2, second).is_err());
+        assert!(reopened.settle_seat_cash("duplicate", &order.id, revision, 1, first).is_err());
+        assert!(reopened.settle_seat_cash("seat-1", &order.id, revision, 1, first + 1).is_err());
+        let final_receipt = reopened.settle_seat_cash("seat-2", &order.id, revision, 2, second).unwrap();
+        assert_eq!(final_receipt.remaining_cents, 0);
+        let paid = reopened.get_order(&order.id).unwrap();
+        assert_eq!(paid.status, OrderStatus::Paid);
+        assert_eq!(paid.paid_cents, paid.total_cents);
+        let progress = reopened.seat_split_progress(&order.id).unwrap();
+        assert_eq!(progress.paid_seats, BTreeSet::from([1, 2]));
+        assert_eq!(progress.remaining_cents, 0);
+        assert_eq!(reopened.state.drawer.cash_sales_cents, paid.total_cents);
+        assert_eq!(reopened.close_drawer(20_000 + paid.total_cents).unwrap().variance_cents, Some(0));
+    }
+
+    #[test]
+    fn seat_split_conserves_cents_and_pins_order_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = LocalStore::open_or_init(
+            &directory.path().join("culinaryos.db"),
+            Uuid::from_u128(42),
+        )
+        .unwrap();
+        let order = store
+            .create_order(
+                None,
+                "Split".to_string(),
+                vec![
+                    ("item-caesar".to_string(), 1, 3, 1),
+                    ("item-caesar".to_string(), 1, 2, 1),
+                    ("item-caesar".to_string(), 1, 1, 1),
+                ],
+            )
+            .unwrap();
+        assert!(order.seat_split_plan().is_err());
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let mut sent = store.get_order(&order.id).unwrap();
+        sent.tax_cents = 2;
+        sent.total_cents = sent.subtotal_cents + 2;
+        let plan = sent.seat_split_plan().unwrap();
+        assert_eq!(plan, sent.seat_split_plan().unwrap());
+        assert_eq!(plan.seats.iter().map(|seat| seat.tax_cents).collect::<Vec<_>>(), [1, 1, 0]);
+        assert_eq!(plan.seats.iter().map(|seat| seat.total_cents).sum::<i64>(), sent.total_cents);
+        sent.tax_cents += 1;
+        sent.total_cents += 1;
+        assert_ne!(plan.order_revision, sent.seat_split_plan().unwrap().order_revision);
+        sent.total_cents += 1;
+        assert!(sent.seat_split_plan().is_err());
+    }
+
+    #[test]
+    fn failed_writes_preserve_cash_drawer_and_outbox_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("culinaryos.db");
+        let mut store = LocalStore::open_or_init(&db_path, Uuid::from_u128(42)).unwrap();
+        let order = store
+            .create_order(
+                None,
+                "Test".to_string(),
+                vec![("item-caesar".to_string(), 1, 1, 1)],
+            )
+            .unwrap();
+        let before = serde_json::to_value(&store.state).unwrap();
+
+        // A file cannot be persisted over a directory.
+        store.path = dir.path().join("blocked");
+        fs::create_dir(&store.path).unwrap();
+        assert!(matches!(
+            store.settle_cash_order("cash-test", &order.id, order.total_cents),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+        assert!(matches!(
+            store.close_drawer(20_000),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+        assert!(matches!(
+            store.close_z_report("manager", 20_000),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+        assert!(matches!(
+            store.drain_sync_outbox(),
+            Err(LocalStoreError::Storage)
+        ));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+
+        store.path = db_path;
+        store
+            .settle_cash_order("cash-test", &order.id, order.total_cents)
+            .unwrap();
+        assert_eq!(store.state.drawer.cash_sales_cents, order.total_cents);
+    }
+
+    #[test]
     fn local_store_persists_order_kds_bump_cash_settlement_and_drawer_close() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("culinaryos.db");
@@ -2462,9 +3374,18 @@ mod tests {
             .unwrap();
         assert_eq!(replay.paid_cents, 5413);
 
-        // Reopen from disk and close drawer
+        // Simulate upgrading a store that recorded cash only in the outbox.
+        store.state.cash_operation_orders.clear();
+        store.save().unwrap();
         drop(store);
         let mut reopened = LocalStore::open_or_init(&db_path, site_id).unwrap();
+        reopened.drain_sync_outbox().unwrap();
+        drop(reopened);
+        let mut reopened = LocalStore::open_or_init(&db_path, site_id).unwrap();
+        assert_eq!(
+            reopened.settle_cash_order("op-cash-1", "ord-100", 6000).unwrap().paid_cents,
+            5413
+        );
         let closed = reopened.close_drawer(25_413).unwrap();
         assert!(closed.closed);
         assert_eq!(closed.variance_cents, Some(0));

@@ -76,6 +76,8 @@ export function StaffPage() {
   
   // Staff Directory state
   const [staff, setStaff] = useState<StaffRow[]>([]);
+  const [standaloneStaff, setStandaloneStaff] = useState(false);
+  const [ownerPin, setOwnerPin] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
@@ -123,7 +125,15 @@ export function StaffPage() {
       ]);
 
       if (staffRes.ok) {
-        setStaff(staffRes.data?.staff ?? []);
+        const roster = staffRes.data;
+        setStandaloneStaff(Array.isArray(roster));
+        setStaff(Array.isArray(roster)
+          ? roster.map((member) => ({
+            user_id: member.id,
+            display_name: member.displayName,
+            role: member.role,
+          }))
+          : roster?.staff ?? []);
       }
       if (talentRes.ok) {
         setApplications(talentRes.data?.applications ?? []);
@@ -150,7 +160,7 @@ export function StaffPage() {
       const res = await fetch(`${API}/v1/admin/staff`, {
         method: 'POST',
         headers: apiHeaders(),
-        body: JSON.stringify(form),
+        body: JSON.stringify(standaloneStaff ? { ...form, ownerPin } : form),
       });
       const body = await res.json();
       if (!body.ok) {
@@ -167,6 +177,7 @@ export function StaffPage() {
     } catch {
       setMsg({ text: 'Network error while creating staff member', type: 'error' });
     } finally {
+      setOwnerPin('');
       setSubmitting(false);
     }
   }
@@ -184,6 +195,7 @@ export function StaffPage() {
       if (editForm.pin.trim()) {
         payload.pin = editForm.pin.trim();
       }
+      if (standaloneStaff) payload.ownerPin = ownerPin;
 
       const res = await fetch(`${API}/v1/admin/staff/${editingStaff.user_id}`, {
         method: 'PATCH',
@@ -201,6 +213,7 @@ export function StaffPage() {
     } catch {
       setMsg({ text: 'Network error while updating staff profile', type: 'error' });
     } finally {
+      setOwnerPin('');
       setUpdatingStaff(false);
     }
   }
@@ -397,7 +410,7 @@ export function StaffPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setShowAddStaffModal(true)}
+                    onClick={() => { setOwnerPin(''); setShowAddStaffModal(true); }}
                     className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm hover:opacity-90 active:scale-95 transition-all"
                   >
                     <Plus className="w-4 h-4" />
@@ -428,6 +441,7 @@ export function StaffPage() {
                         key={s.user_id ?? i}
                         onClick={() => {
                           setEditingStaff(s);
+                          setOwnerPin('');
                           setEditForm({
                             display_name: s.display_name,
                             role: s.role,
@@ -890,6 +904,15 @@ export function StaffPage() {
                   </p>
                 </div>
 
+                {standaloneStaff && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="editOwnerPin">Owner PIN</Label>
+                    <Input id="editOwnerPin" type="password" inputMode="numeric"
+                      pattern="[0-9]{4,8}" autoComplete="off" value={ownerPin}
+                      onChange={(e) => setOwnerPin(e.target.value)} required />
+                  </div>
+                )}
+
                 <div className="space-y-1.5 pt-2">
                   <Label>Employment Status</Label>
                   <div className="flex gap-2">
@@ -1019,6 +1042,14 @@ export function StaffPage() {
                 />
               </div>
 
+              {standaloneStaff && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="newOwnerPin">Owner PIN</Label>
+                  <Input id="newOwnerPin" type="password" inputMode="numeric"
+                    pattern="[0-9]{4,8}" autoComplete="off" value={ownerPin}
+                    onChange={(e) => setOwnerPin(e.target.value)} required />
+                </div>
+              )}
               <div className="flex gap-2 pt-2 border-t border-border">
                 <Button type="button" variant="outline" size="touch" onClick={() => setShowAddStaffModal(false)} className="flex-1">
                   Cancel

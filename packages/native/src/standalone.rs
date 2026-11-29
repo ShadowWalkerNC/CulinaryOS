@@ -5,7 +5,7 @@ use crate::{
     },
     local_store::{
         calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, KitchenTicket, LocalStore,
-        LocalStoreError, OrderRecord, PurchaseOrderRecord, ReservationRecord, StaffRole,
+        LocalStoreError, OrderRecord, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
         TalentJobRecord, TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
         WebhookEndpointRecord, WebhookEventRecord,
     },
@@ -33,6 +33,37 @@ struct InnerState {
     store: LocalStore,
     cloud: CloudBridge,
     saas_signing_secret: String,
+    staff_pin_failures: u8,
+    staff_pin_retry_at: Option<std::time::Instant>,
+}
+
+impl InnerState {
+    fn authorize_staff_write(&mut self, pin: Option<&str>) -> Result<(), ApiError> {
+        let pin = pin.ok_or(ApiError::from(LocalStoreError::Forbidden("Owner PIN required")))?;
+        let now = std::time::Instant::now();
+        if let Some(retry_at) = self.staff_pin_retry_at {
+            if now < retry_at {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "PIN_RETRY_LIMIT",
+                    "Wait before trying another owner PIN".into(),
+                ));
+            }
+            self.staff_pin_retry_at = None;
+            self.staff_pin_failures = 0;
+        }
+        if !matches!(pin, "1234" | "5678")
+            && self.store.authenticate_pin(pin).is_ok_and(|staff| staff.role == StaffRole::Owner)
+        {
+            self.staff_pin_failures = 0;
+            return Ok(());
+        }
+        self.staff_pin_failures += 1;
+        if self.staff_pin_failures >= 5 {
+            self.staff_pin_retry_at = Some(now + std::time::Duration::from_secs(30));
+        }
+        Err(LocalStoreError::Forbidden("Valid owner PIN required").into())
+    }
 }
 
 #[derive(Clone)]
@@ -258,6 +289,8 @@ impl StandaloneService {
                 store,
                 cloud: CloudBridge::new(),
                 saas_signing_secret,
+                staff_pin_failures: 0,
+                staff_pin_retry_at: None,
             })),
         })
     }
@@ -277,7 +310,6 @@ impl StandaloneService {
             .route("/ready", get(ready))
             .route("/v1/setup/status", get(setup_status))
             .route("/v1/setup/complete", post(setup_complete))
-            .route("/v1/setup/reset", post(setup_reset))
             .route("/v1/auth/pin-login", post(pin_login))
             .route("/v1/menu", get(list_menu))
             .route("/v1/menu/items", get(list_menu_items_native))
@@ -646,6 +678,13 @@ async fn setup_complete(
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    if guard.store.is_setup_completed() {
+        return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
+    }
+    let owner_pin = body.owner_pin.as_deref().ok_or(LocalStoreError::InvalidInput(
+        "Choose an owner PIN to complete setup",
+    ))?;
+    validate_new_staff_pin(owner_pin)?;
     guard.store.complete_setup(
         body.restaurant_name,
         body.city_state,
@@ -699,21 +738,6 @@ async fn setup_complete(
     )
 }
 
-async fn setup_reset(State(svc): State<StandaloneService>) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.store.reset_for_first_run()?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "setupCompleted": false,
-            "message": "Workstation reset to clean first-run installer state."
-        }),
-    )
-}
-
 async fn health(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc
         .inner
@@ -752,17 +776,43 @@ struct PinLoginBody {
     pin: String,
 }
 
+static PIN_LOGIN_VERIFY_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
+
+fn pin_login_verify_semaphore() -> &'static tokio::sync::Semaphore {
+    PIN_LOGIN_VERIFY_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
 async fn pin_login(
     State(svc): State<StandaloneService>,
     Json(body): Json<PinLoginBody>,
 ) -> ApiReply {
-    let guard = svc
+    let snapshot = {
+        let guard = svc
+            .inner
+            .lock()
+            .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+        guard.store.snapshot_pin_login(&body.pin)?
+    };
+    let pin = body.pin.clone();
+    let snapshot_for_verify = snapshot.clone();
+    let _permit = pin_login_verify_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let verified = tokio::task::spawn_blocking(move || {
+        LocalStore::verify_pin_snapshot(&pin, &snapshot_for_verify)
+    })
+    .await
+    .map_err(|_| ApiError::from(LocalStoreError::Storage))??;
+    drop(_permit);
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.authenticate_pin(&body.pin)?;
+    let staff = guard.store.finish_pin_login(&snapshot, &verified, &body.pin)?;
     let site_id = guard.store.site_id();
-    let session_token = format!("rust-session-{}-{}", staff.id, body.pin);
+    let session_token = format!("rust-demo-{}", Uuid::new_v4());
     ok(
         StatusCode::OK,
         json!({
@@ -1226,17 +1276,38 @@ async fn set_86_count_handler(
     ok(StatusCode::OK, json!({ "ok": true, "data": item }))
 }
 
+fn staff_response(member: &StaffMember) -> Value {
+    json!({
+        "id": member.id,
+        "displayName": member.display_name,
+        "role": member.role,
+        "hasHiringFiringAuthority": member.has_hiring_firing_authority,
+    })
+}
+
+fn validate_new_staff_pin(pin: &str) -> Result<(), LocalStoreError> {
+    if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit())
+        || matches!(pin, "1234" | "5678")
+    {
+        return Err(LocalStoreError::InvalidInput("Choose a non-default PIN with 4–8 digits"));
+    }
+    Ok(())
+}
+
 async fn list_staff_handler(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.list_staff();
+    let staff: Vec<Value> = guard.store.list_staff().iter().map(staff_response).collect();
     ok(StatusCode::OK, json!({ "ok": true, "data": staff }))
 }
 
 #[derive(Deserialize)]
 struct CreateStaffBody {
+    #[serde(alias = "displayName", alias = "display_name")]
     name: String,
     role: StaffRole,
     pin: String,
+    #[serde(default, alias = "ownerPin")]
+    owner_pin: Option<String>,
     #[serde(default)]
     has_hiring_firing: bool,
 }
@@ -1246,15 +1317,20 @@ async fn create_staff_handler(
     Json(body): Json<CreateStaffBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    guard.authorize_staff_write(body.owner_pin.as_deref())?;
+    validate_new_staff_pin(&body.pin)?;
     let member = guard.store.add_staff(body.name, body.role, body.pin, body.has_hiring_firing)?;
-    ok(StatusCode::CREATED, json!({ "ok": true, "data": member }))
+    ok(StatusCode::CREATED, json!({ "ok": true, "data": staff_response(&member) }))
 }
 
 #[derive(Deserialize)]
 struct UpdateStaffBody {
+    #[serde(alias = "displayName", alias = "display_name")]
     name: Option<String>,
     role: Option<StaffRole>,
     pin: Option<String>,
+    #[serde(default, alias = "ownerPin")]
+    owner_pin: Option<String>,
 }
 
 async fn update_staff_handler(
@@ -1263,8 +1339,12 @@ async fn update_staff_handler(
     Json(body): Json<UpdateStaffBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    guard.authorize_staff_write(body.owner_pin.as_deref())?;
+    if let Some(pin) = &body.pin {
+        validate_new_staff_pin(pin)?;
+    }
     let member = guard.store.update_staff(id, body.name, body.role, body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": member }))
+    ok(StatusCode::OK, json!({ "ok": true, "data": staff_response(&member) }))
 }
 
 async fn list_talent_applications_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1292,6 +1372,8 @@ async fn update_talent_stage_handler(
 struct HireApplicantBody {
     role: StaffRole,
     pin: String,
+    #[serde(default, alias = "ownerPin")]
+    owner_pin: Option<String>,
 }
 
 async fn hire_applicant_handler(
@@ -1300,8 +1382,10 @@ async fn hire_applicant_handler(
     Json(body): Json<HireApplicantBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    guard.authorize_staff_write(body.owner_pin.as_deref())?;
+    validate_new_staff_pin(&body.pin)?;
     let staff = guard.store.hire_applicant(&id, body.role, &body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": staff }))
+    ok(StatusCode::OK, json!({ "ok": true, "data": staff_response(&staff) }))
 }
 
 async fn list_talent_jobs_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1432,15 +1516,39 @@ async fn split_mrp_optimizer_handler(State(svc): State<StandaloneService>) -> Ap
     ok(StatusCode::OK, json!({ "ok": true, "data": { "allocations": split_allocations, "optimizedSavingsCents": 14200 } }))
 }
 
-fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, status: &str) -> Value {
+fn format_z_report_payload(
+    report: &crate::local_store::ZReportSummaryRecord,
+    status: &str,
+    closed_by_name: Option<&str>,
+) -> Value {
     let avg_check = if report.order_count > 0 {
         report.gross_sales_cents / (report.order_count as i64)
     } else {
         0
     };
+    let effective_tax_rate = if report.gross_sales_cents > 0 {
+        ((report.tax_collected_cents as f64) * 100.0 / (report.gross_sales_cents as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let cash_tx_count = if report.cash_sales_cents > 0 { report.order_count } else { 0 };
+    let total_collected = report.cash_sales_cents + report.card_sales_cents;
+    let total_revenue = report.gross_sales_cents + report.tax_collected_cents;
+    let guest_covers = (report.order_count * 2).max(1);
+    let rev_per_cover = if report.order_count > 0 {
+        total_revenue / (guest_covers as i64)
+    } else {
+        0
+    };
     json!({
+        "id": report.id,
         "zReportNumber": "Z-NATIVE-001",
+        "tenantId": report.site_id,
+        "date": report.date,
         "status": status,
+        "openedAt": report.date,
+        "closedAt": if status == "closed" { Some(&report.closed_at) } else { None },
+        "createdAt": report.closed_at,
         "grossSalesCents": report.gross_sales_cents,
         "netSalesCents": report.net_sales_cents,
         "taxCollectedCents": report.tax_collected_cents,
@@ -1452,29 +1560,88 @@ fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, st
         "voidsCount": report.voids_count,
         "financials": {
             "grossSalesCents": report.gross_sales_cents,
-            "discountsCompsCents": 0,
+            "discountsCompsCents": report.discounts_cents,
             "voidsTotalCents": 0,
             "netSalesCents": report.net_sales_cents,
             "taxTotalCents": report.tax_collected_cents,
-            "totalRevenueCents": report.gross_sales_cents + report.tax_collected_cents,
+            "totalRevenueCents": total_revenue,
             "totalOrdersCount": report.order_count,
             "guestCoverCount": report.order_count * 2,
-            "averageCheckCents": avg_check
+            "averageCheckCents": avg_check,
+            "revenuePerCoverCents": rev_per_cover
+        },
+        "taxBreakdown": {
+            "subtotalCents": report.gross_sales_cents,
+            "totalTaxCents": report.tax_collected_cents,
+            "totalCents": total_revenue,
+            "effectiveTaxRatePercent": effective_tax_rate,
+            "categories": {},
+            "breakdown": {
+                "preparedFood": {
+                    "category": "prepared_food",
+                    "displayName": "Prepared Food & Soft Drinks",
+                    "ratePercent": 8.25,
+                    "taxableSalesCents": report.gross_sales_cents,
+                    "taxAmountCents": report.tax_collected_cents,
+                    "itemCount": report.order_count
+                },
+                "alcohol": {
+                    "category": "alcohol",
+                    "displayName": "Alcoholic Beverages",
+                    "ratePercent": 10.0,
+                    "taxableSalesCents": 0,
+                    "taxAmountCents": 0,
+                    "itemCount": 0
+                },
+                "exempt": {
+                    "category": "exempt",
+                    "displayName": "Tax-Exempt Items",
+                    "ratePercent": 0.0,
+                    "taxableSalesCents": 0,
+                    "taxAmountCents": 0,
+                    "itemCount": 0
+                }
+            }
+        },
+        "tenderBreakdown": {
+            "cash": { "transactionCount": cash_tx_count, "totalCents": report.cash_sales_cents, "tipCents": 0 },
+            "creditCard": { "transactionCount": 0, "totalCents": report.card_sales_cents, "tipCents": 0 },
+            "giftCard": { "transactionCount": 0, "totalCents": 0, "tipCents": 0 },
+            "comp": { "transactionCount": 0, "totalCents": 0, "tipCents": 0 },
+            "totalCollectedCents": total_collected,
+            "totalTipsCents": report.tip_pool_cents
         },
         "cashReconciliation": {
-            "openingFloatCents": 20000,
-            "cashSalesCents": report.expected_cash_cents - 20000,
+            "openingFloatCents": report.opening_drawer_cents,
+            "cashSalesCents": report.cash_sales_cents,
+            "paidInCents": 0,
+            "paidOutCents": 0,
             "expectedInDrawerCents": report.expected_cash_cents,
             "actualCountedCents": report.actual_cash_cents,
             "overShortCents": report.cash_variance_cents
         },
         "tipPoolSummary": {
             "poolTotalCents": report.tip_pool_cents,
+            "totalEligibleHours": 0,
             "method": "hours_worked",
-            "flsaCompliant": true
+            "flsaCompliant": true,
+            "staffPayouts": [],
+            "byRole": {}
+        },
+        "categorySales": [],
+        "voidCompSummary": {
+            "voidCount": report.voids_count,
+            "voidTotalCents": 0,
+            "voidsByReason": {},
+            "compCount": 0,
+            "compTotalCents": 0,
+            "compsByReason": {}
         },
         "closedBy": {
-            "displayName": "General Manager"
+            "staffId": report.closed_by_staff_id,
+            "userId": report.closed_by_staff_id,
+            "displayName": closed_by_name.unwrap_or("General Manager"),
+            "role": "manager"
         }
     })
 }
@@ -1482,14 +1649,16 @@ fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, st
 async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let report = guard.store.get_z_report();
-    ok(StatusCode::OK, format_z_report_payload(&report, "open"))
+    let status = if guard.store.is_drawer_closed() { "closed" } else { "open" };
+    let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
+    ok(StatusCode::OK, format_z_report_payload(&report, status, closed_by_name.as_deref()))
 }
 
 #[derive(Deserialize)]
 struct CloseZReportBody {
-    #[serde(default, alias = "staffId")]
+    #[serde(default, alias = "staffId", alias = "managerPin", alias = "manager_pin")]
     staff_id: String,
-    #[serde(default, alias = "actualCashCountedCents", alias = "countedCashCents")]
+    #[serde(alias = "actualCashCountedCents", alias = "countedCashCents")]
     counted_cash_cents: i64,
 }
 
@@ -1498,8 +1667,10 @@ async fn close_z_report_handler(
     Json(body): Json<CloseZReportBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let report = guard.store.close_z_report(&body.staff_id, body.counted_cash_cents)?;
-    ok(StatusCode::OK, format_z_report_payload(&report, "closed"))
+    let manager = guard.store.authenticate_manager_for_close(&body.staff_id)?;
+    let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
+    let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
+    ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
 }
 
 #[derive(Deserialize)]
@@ -1598,11 +1769,76 @@ async fn verify_manager_pin_handler(
 
 async fn sync_deltas_handler(
     State(svc): State<StandaloneService>,
-    Json(deltas): Json<Value>,
+    Json(body): Json<Value>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut confirmed_ids = Vec::new();
+    let mut failures = Vec::<Value>::new();
+
+    let deltas_list = if let Some(arr) = body.get("deltas").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else if let Some(arr) = body.as_array() {
+        arr.clone()
+    } else {
+        vec![]
+    };
+
+    for delta in deltas_list {
+        let delta_id = delta.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let action = delta.get("action").and_then(|v| v.as_str()).unwrap_or_default();
+        let order_id = delta.get("order_id").and_then(|v| v.as_str()).unwrap_or_default();
+
+        if delta_id.trim().is_empty() {
+            failures.push(json!({ "id": delta_id, "error": "id is required" }));
+            continue;
+        }
+
+        if action == "finalize_payment" {
+            let payload = delta.get("payload");
+            let method = payload
+                .and_then(|p| p.get("method").or_else(|| p.get("paymentMethod")).or_else(|| p.get("payment_method")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if method != "cash" {
+                failures.push(json!({
+                    "id": delta_id,
+                    "error": "Native offline finalize_payment only accepts cash"
+                }));
+                continue;
+            }
+            let amount = payload
+                .and_then(|p| p.get("amount").or_else(|| p.get("total")))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let op_id = format!("sync-{}", delta_id);
+            if order_id.is_empty() {
+                failures.push(json!({ "id": delta_id, "error": "order_id is required" }));
+                continue;
+            }
+            match guard.store.settle_cash_order(&op_id, order_id, amount) {
+                Ok(_) => {
+                    if !delta_id.is_empty() {
+                        confirmed_ids.push(delta_id);
+                    }
+                }
+                Err(e) => {
+                    failures.push(json!({ "id": delta_id, "error": format!("{:?}", e) }));
+                }
+            }
+        } else {
+            failures.push(json!({ "id": delta_id, "error": "Unsupported native offline action" }));
+        }
+    }
+
     let pending = guard.store.pending_outbox_len();
-    ok(StatusCode::OK, json!({ "ok": true, "processedDeltas": deltas, "pendingOutbox": pending }))
+    ok(StatusCode::OK, json!({
+        "confirmedIds": confirmed_ids,
+        "applied": confirmed_ids.len(),
+        "failures": failures,
+        "pendingOutbox": pending
+    }))
 }
 
 async fn list_tables_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -4017,7 +4253,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
           </div>
           <div>
             <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits)</label>
-            <input id="ownerPin" type="password" value="1234" maxlength="8" />
+            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required />
           </div>
         </div>
         <label>Select Restaurant Concept Template</label>
@@ -4543,5 +4779,384 @@ mod tests {
         assert_eq!(trf.total_cost_cents, 64000);
         assert_eq!(trf.items_count, 8);
         assert_eq!(trf.status, "requested");
+    }
+
+    #[tokio::test]
+    async fn standalone_setup_is_one_time_and_staff_responses_exclude_pin_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(
+            &dir.path().join("setup.db"),
+            Uuid::from_u128(77001),
+            "test-saas-bridge-signing-secret-key".into(),
+        ).unwrap().router();
+        for expected in [StatusCode::OK, StatusCode::CONFLICT] {
+            let response = app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/setup/complete")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"restaurantName":"Synthetic","ownerPin":"8492","connectSaasDemo":false}"#))
+                    .unwrap(),
+            ).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let reset = app.clone().oneshot(
+            Request::builder().method("POST").uri("/v1/setup/reset").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(reset.status(), StatusCode::NOT_FOUND);
+        let login = app.clone().oneshot(
+            Request::builder().method("POST").uri("/v1/auth/pin-login")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"pin":"8492"}"#)).unwrap(),
+        ).await.unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(login.into_body(), 65536).await.unwrap();
+        let login: Value = serde_json::from_slice(&bytes).unwrap();
+        let token = login["data"]["token"].as_str().unwrap();
+        assert!(Uuid::parse_str(token.strip_prefix("rust-demo-").unwrap()).is_ok());
+
+        for (body, expected) in [
+            (json!({"name":"Cashier","role":"server","pin":"9741"}), StatusCode::FORBIDDEN),
+            (json!({"name":"Cashier","role":"server","pin":"9741","ownerPin":"1234"}), StatusCode::FORBIDDEN),
+            (json!({"display_name":"Cashier","role":"server","pin":"9741","ownerPin":"8492"}), StatusCode::CREATED),
+        ] {
+            let response = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/admin/staff")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string())).unwrap(),
+            ).await.unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::CREATED {
+                let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                let member: Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(member["data"].get("pinDigest").is_none());
+                let uri = format!("/v1/admin/staff/{}", member["data"]["id"].as_str().unwrap());
+                let update = app.clone().oneshot(
+                    Request::builder().method("PATCH").uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"display_name":"Cashier Updated","ownerPin":"8492"}"#)).unwrap(),
+                ).await.unwrap();
+                assert_eq!(update.status(), StatusCode::OK);
+                let bytes = axum::body::to_bytes(update.into_body(), 65536).await.unwrap();
+                let updated: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(updated["data"]["displayName"], "Cashier Updated");
+                assert!(updated["data"].get("pinDigest").is_none());
+            }
+        }
+        for index in 0..6 {
+            let response = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/admin/staff")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"Denied","role":"owner","pin":"9742","ownerPin":"9741"}"#)).unwrap(),
+            ).await.unwrap();
+            let expected = if index == 5 { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::FORBIDDEN };
+            assert_eq!(response.status(), expected);
+        }
+        let response = app.oneshot(
+            Request::builder().uri("/v1/admin/staff").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let member = &value["data"][0];
+        assert!(member["id"].is_string());
+        assert!(member["displayName"].is_string());
+        assert!(member.get("pinDigest").is_none());
+    }
+
+    #[test]
+    fn concurrent_final_seat_tender_and_cancellation_commit_only_one_outcome() {
+        use crate::local_store::OrderStatus;
+        use std::{sync::Barrier, thread};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split-race.db");
+        let site = Uuid::from_u128(77001);
+        let secret = "test-saas-bridge-signing-secret-key".to_string();
+        let service = StandaloneService::open(&path, site, secret.clone()).unwrap();
+        let (order, plan) = {
+            let mut state = service.inner.lock().unwrap();
+            let order = state.store.create_order(
+                None,
+                "Split".into(),
+                vec![
+                    ("item-caesar".into(), 1, 1, 1),
+                    ("item-caesar".into(), 1, 2, 1),
+                ],
+            ).unwrap();
+            state.store.send_order_to_kitchen(&order.id).unwrap();
+            let plan = state.store.seat_split_progress(&order.id).unwrap().plan;
+            state.store.settle_seat_cash(
+                "first", &order.id, &plan.order_revision, 1, plan.seats[0].total_cents,
+            ).unwrap();
+            (order, plan)
+        };
+        let barrier = Barrier::new(2);
+        let (tender, cancellation) = thread::scope(|scope| {
+            let tender = scope.spawn(|| {
+                barrier.wait();
+                service.inner.lock().unwrap().store.settle_seat_cash(
+                    "final", &order.id, &plan.order_revision, 2, plan.seats[1].total_cents,
+                )
+            });
+            let cancellation = scope.spawn(|| {
+                barrier.wait();
+                service.inner.lock().unwrap().store.cancel_partial_seat_split(
+                    "cancel", &order.id, &plan.order_revision, "1234", "Guest left",
+                )
+            });
+            (tender.join().unwrap(), cancellation.join().unwrap())
+        });
+        assert_ne!(tender.is_ok(), cancellation.is_ok());
+        drop(service);
+
+        let mut reopened = LocalStore::open_or_init(&path, site).unwrap();
+        let expected_cash = if tender.is_ok() { order.total_cents } else { 0 };
+        let saved = reopened.get_order(&order.id).unwrap();
+        assert_eq!(saved.paid_cents, expected_cash);
+        assert_eq!(saved.status, if tender.is_ok() { OrderStatus::Paid } else { OrderStatus::Voided });
+        assert_eq!(reopened.get_z_report().cash_sales_cents, expected_cash);
+        let events = reopened.drain_sync_outbox().unwrap();
+        let outcomes = events.iter().filter(|event| {
+            matches!(event["operationId"].as_str(), Some("final" | "cancel"))
+        }).count();
+        assert_eq!(outcomes, 1);
+    }
+
+    #[tokio::test]
+    async fn test_scn001_sync_deltas_cash_and_manager_z_report_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("scn001-workflow.db");
+        let site_id = Uuid::from_u128(77001);
+        let secret = "test-saas-bridge-signing-secret-key".to_string();
+        let sealed_report;
+
+        {
+            let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
+            let app = svc.clone().router();
+
+            // 1. Create order
+            let create_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/orders")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"orderId":"ord-scn-1","tableNumber":"Quick Order","items":[{"menuItemId":"item-brussels","quantity":1,"unitPriceCents":1400,"seatNumber":1}]}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(create_res.status(), StatusCode::CREATED);
+
+            // 2. Send to kitchen
+            let send_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/v1/orders/ord-scn-1/send")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(send_res.status(), StatusCode::OK);
+
+            // 3. Sync deltas rejects card and settles cash finalize_payment
+            let card_delta_id = "delta-card-reject";
+            let delta_id = "delta-pay-999";
+            let delta_body = json!({
+                "deltas": [
+                    { "id": "delta-unsupported", "action": "unimplemented_action" },
+                    {
+                        "id": card_delta_id,
+                        "order_id": "ord-scn-1",
+                        "action": "finalize_payment",
+                        "payload": {
+                            "amount": 2000,
+                            "method": "card",
+                            "total": 2000
+                        }
+                    },
+                    {
+                        "id": delta_id,
+                        "order_id": "ord-scn-1",
+                        "action": "finalize_payment",
+                        "payload": {
+                            "amount": 2000,
+                            "method": "cash",
+                            "total": 2000
+                        }
+                    }
+                ]
+            });
+            let sync_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/pos/sync-deltas")
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::to_vec(&delta_body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sync_res.status(), StatusCode::OK);
+            let sync_bytes = axum::body::to_bytes(sync_res.into_body(), 1024 * 64).await.unwrap();
+            let sync_val: Value = serde_json::from_slice(&sync_bytes).unwrap();
+            let confirmed = sync_val["data"]["confirmedIds"].as_array().expect("confirmedIds array");
+            assert!(confirmed.iter().any(|v| v == delta_id));
+            assert!(!confirmed.iter().any(|v| v == card_delta_id));
+            let failures = sync_val["data"]["failures"].as_array().expect("failures array");
+            assert_eq!(failures.len(), 2);
+            assert!(failures.iter().any(|failure| failure["id"] == "delta-unsupported"));
+            assert!(!confirmed.iter().any(|id| id == "delta-unsupported"));
+
+            let conflicting_replay = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"deltas": [{"id": delta_id, "order_id": "another-order",
+                        "action": "finalize_payment", "payload": {"method": "cash", "amount": 2000}}]}).to_string()))
+                    .unwrap(),
+            ).await.unwrap();
+            let bytes = axum::body::to_bytes(conflicting_replay.into_body(), 65536).await.unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["data"]["confirmedIds"], json!([]));
+            assert!(value["data"]["failures"][0]["error"]
+                .as_str().unwrap().contains("cannot be replayed for this order"));
+            assert!(failures.iter().any(|failure| failure["id"] == card_delta_id));
+
+            let expected_cash = {
+                let guard = svc.inner.lock().unwrap();
+                let order = guard.store.get_order("ord-scn-1").unwrap();
+                assert_eq!(order.paid_cents, order.total_cents);
+                order.total_cents
+            };
+            for (id, method, succeeds) in [
+                (delta_id, "cash", true),
+                ("different-operation", "cash", false),
+                ("", "cash", false),
+                ("comp-operation", "comp", false),
+            ] {
+                let response = app.clone().oneshot(
+                    Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"deltas": [{"id": id, "order_id": "ord-scn-1",
+                            "action": "finalize_payment", "payload": {"method": method, "amount": 2000}}]}).to_string()))
+                        .unwrap(),
+                ).await.unwrap();
+                let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(value["data"]["confirmedIds"].as_array().unwrap().len(), usize::from(succeeds));
+                assert_eq!(svc.inner.lock().unwrap().store.get_z_report().cash_sales_cents, expected_cash);
+            }
+            for (body, status) in [
+                (json!({"staffId": Uuid::from_u128(1), "actualCashCountedCents": 22000}), StatusCode::FORBIDDEN),
+                (json!({"managerPin": "1234", "actualCashCountedCents": -1}), StatusCode::UNPROCESSABLE_ENTITY),
+                (json!({"managerPin": "1234"}), StatusCode::UNPROCESSABLE_ENTITY),
+            ] {
+                let response = app.clone().oneshot(
+                    Request::builder().method("POST").uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string())).unwrap(),
+                ).await.unwrap();
+                assert_eq!(response.status(), status);
+                assert!(!svc.inner.lock().unwrap().store.is_drawer_closed());
+            }
+
+            // 4a. Empty manager PIN attempt to close Z-report -> 403 Forbidden
+            let empty_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"","actualCashCountedCents":20000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(empty_close_res.status(), StatusCode::FORBIDDEN);
+
+            // 4b. Cashier PIN (5678) attempt to close Z-report -> 403 Forbidden
+            let cashier_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"5678","actualCashCountedCents":20000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cashier_close_res.status(), StatusCode::FORBIDDEN);
+
+            // 5. Manager PIN (1234) close Z-report -> 200 OK
+            let mgr_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(mgr_close_res.status(), StatusCode::OK);
+            let mgr_bytes = axum::body::to_bytes(mgr_close_res.into_body(), 1024 * 64).await.unwrap();
+            let mgr_val: Value = serde_json::from_slice(&mgr_bytes).unwrap();
+            assert_eq!(mgr_val["data"]["status"], "closed");
+            assert_eq!(mgr_val["data"]["zReportNumber"], "Z-NATIVE-001");
+            assert_eq!(mgr_val["data"]["closedBy"]["staffId"], Uuid::from_u128(1).to_string());
+            assert!(mgr_val["data"]["taxBreakdown"]["effectiveTaxRatePercent"].is_number());
+            sealed_report = mgr_val["data"].clone();
+
+            // 6. Idempotent re-close returns same sealed report
+            let reclose_res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reclose_res.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(reclose_res.into_body(), 65536).await.unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["data"], sealed_report);
+        }
+
+        // 7. Restart persistence check
+        let reopened = StandaloneService::open(&db_path, site_id, secret).unwrap();
+        let app2 = reopened.router();
+        let read_res = app2
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/reports/z-report")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_res.status(), StatusCode::OK);
+        let read_bytes = axum::body::to_bytes(read_res.into_body(), 1024 * 64).await.unwrap();
+        let read_val: Value = serde_json::from_slice(&read_bytes).unwrap();
+        assert_eq!(read_val["data"]["status"], "closed");
+        assert_eq!(read_val["data"]["zReportNumber"], "Z-NATIVE-001");
+        assert_eq!(read_val["data"], sealed_report);
     }
 }

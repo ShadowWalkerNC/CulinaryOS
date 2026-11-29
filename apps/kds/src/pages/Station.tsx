@@ -109,7 +109,7 @@ export function Station() {
       const res = await fetch(`${API}/v1/kds/pacing`, { headers: apiHeaders(TENANT_ID) });
       if (!res.ok) return;
       const json = await res.json();
-      if (json.data) setPacingData(json.data);
+      if (Array.isArray(json.data)) setPacingData(json.data);
     } catch {}
   }, []);
 

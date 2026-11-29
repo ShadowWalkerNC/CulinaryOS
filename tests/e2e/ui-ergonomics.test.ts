@@ -474,6 +474,14 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(checkoutSource).toContain('rawItems.filter');
       expect(checkoutSource).toContain('seat_number');
     });
+
+    it('keeps seat previews out of the whole-order payment flow', () => {
+      expect(checkoutSource).toContain('disabled={processing || isSeatPreview}');
+      expect(checkoutSource).toContain('showCardCheckout && !isSeatPreview');
+      expect(checkoutSource).toMatch(/function finalizePayment[^\n]*\n\s*if \(isSeatPreview\) return;/);
+      expect(checkoutSource).toMatch(/function startPaymentFlow[^\n]*\n\s*if \(isSeatPreview\) return;/);
+      expect(checkoutSource).toContain('Show All Seats to pay the full check');
+    });
   });
 
   // ----------------------------------------------------------------------------

@@ -350,9 +350,10 @@ export async function runCreateOrderCommand(
   const { orderId, opId } = resolveIds(deps, 'Order', true);
   const createdId = orderId as string;
 
+  const { fetchImpl } = deps;
   let res: Response;
   try {
-    res = await deps.fetchImpl(`${deps.apiBase}/v1/orders`, {
+    res = await fetchImpl(`${deps.apiBase}/v1/orders`, {
       method: 'POST',
       headers: {
         ...deps.headers,
@@ -433,9 +434,10 @@ export async function runApplyDiscountCommand(
   // Pre-allocate stable operation identity upfront for idempotency
   const { opId } = resolveIds(deps, 'Discount', false);
 
+  const { fetchImpl } = deps;
   let res: Response;
   try {
-    res = await deps.fetchImpl(`${deps.apiBase}/v1/orders/${input.orderId}/discount`, {
+    res = await fetchImpl(`${deps.apiBase}/v1/orders/${input.orderId}/discount`, {
       method: 'POST',
       headers: {
         ...deps.headers,
