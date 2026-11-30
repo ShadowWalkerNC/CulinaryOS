@@ -11,19 +11,18 @@ import {
   Tv,
   Search,
 } from '@culinaryos/ui';
-import { apiHeaders, getApiBase, getTenantId } from '@culinaryos/shared';
+import { apiHeaders, getApiBase } from '@culinaryos/shared';
 
 const API = getApiBase();
-const TENANT_ID = getTenantId();
 
-interface EightySixItem {
+interface MenuStockItem {
   id: string;
   name?: string;
   label?: string;
   title?: string;
+  status?: string;
   available?: boolean;
   is86?: boolean;
-  status?: string;
 }
 
 interface MobileQuickActionsSheetProps {
@@ -31,14 +30,14 @@ interface MobileQuickActionsSheetProps {
   onClose: () => void;
 }
 
-function itemName(item: EightySixItem): string {
+function itemName(item: MenuStockItem): string {
   return item.name ?? item.label ?? item.title ?? item.id;
 }
 
-function isEightySixed(item: EightySixItem): boolean {
-  if (item.is86 === true) return true;
-  if (item.available === false) return false ? true : true;
-  if (item.status === '86') return true;
+function isEightySixed(item: MenuStockItem): boolean {
+  if (item.status !== undefined) return item.status === '86';
+  if (item.is86 !== undefined) return item.is86;
+  if (item.available !== undefined) return !item.available;
   return false;
 }
 
@@ -48,7 +47,7 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
   const [statusKind, setStatusKind] = useState<'success' | 'error'>('success');
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [itemSearch, setItemSearch] = useState('');
-  const [items, setItems] = useState<EightySixItem[]>([]);
+  const [items, setItems] = useState<MenuStockItem[]>([]);
   const [loading86, setLoading86] = useState(false);
   const [error86, setError86] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -60,7 +59,7 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
       setLoading86(true);
       setError86(null);
       try {
-        const res = await fetch(`${API}/v1/kds/86-items`, { headers: apiHeaders(TENANT_ID) });
+        const res = await fetch(`${API}/v1/menu/items`, { headers: apiHeaders() });
         if (!res.ok) throw new Error(`Server returned ${res.status}`);
         const body = await res.json();
         if (!cancelled) setItems(Array.isArray(body?.data) ? body.data : []);
@@ -87,15 +86,15 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
     setTimeout(() => setStatusMessage(null), 3500);
   }
 
-  async function toggle86(item: EightySixItem) {
+  async function toggle86(item: MenuStockItem) {
     setTogglingId(item.id);
     try {
       const res = await fetch(`${API}/v1/kds/86-items/${encodeURIComponent(item.id)}/toggle-86`, {
         method: 'POST',
-        headers: apiHeaders(TENANT_ID),
+        headers: apiHeaders(),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.ok === false) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
+      if (!res.ok || body?.ok !== true) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
       const updated = body?.data;
       setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, ...updated } : it)));
       flash(`Updated 86 status for "${itemName(item)}"`);
@@ -270,7 +269,7 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
                   )}
                   {filteredItems.map((item) => {
                     const eightySixed = isEightySixed(item);
-                    const busy = togglingId === item.id;
+                    const busy = togglingId !== null;
                     return (
                       <div
                         key={item.id}

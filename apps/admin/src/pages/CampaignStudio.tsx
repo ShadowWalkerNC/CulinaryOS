@@ -78,18 +78,25 @@ export const CampaignStudio: React.FC = () => {
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            className="min-h-[48px] px-4 font-bold border-slate-700 bg-slate-900 text-slate-200"
-            onClick={() => alert('Brand Voice Guard synced with restaurant concept profile.')}
+            disabled
+            title="Voice Guard sync is not connected"
+            className="min-h-[48px] px-4 font-bold border-slate-700 bg-slate-900 text-slate-500 opacity-60"
           >
-            Voice Guard Settings
+            Voice Guard: Not Connected
           </Button>
           <Button
-            className="min-h-[48px] px-5 font-bold bg-orange-600 hover:bg-orange-500 text-white shadow-lg shadow-orange-600/20"
-            onClick={() => alert('Meta Graph API webhook listening on /v1/cloud/campaigns')}
+            disabled
+            title="Meta publishing integration is not connected"
+            className="min-h-[48px] px-5 font-bold bg-slate-800 text-slate-500 shadow opacity-60"
           >
             Connect Meta Account
           </Button>
         </div>
+      </div>
+
+      {/* Local draft board: publishing integrations are not connected. */}
+      <div role="status" className="px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs font-semibold">
+        Draft board only — posts are stored locally in this session. Publishing integrations are not connected.
       </div>
 
       {/* Grid: Composer on Left, Schedule on Right */}
@@ -98,8 +105,8 @@ export const CampaignStudio: React.FC = () => {
         <Card className="lg:col-span-1 bg-slate-900 border-slate-800 p-5 space-y-5 rounded-xl">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">Compose Campaign</h2>
-            <span className="text-xs font-mono text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/40">
-              Voice Guard Active
+            <span className="text-xs font-mono text-slate-400 bg-slate-800/60 px-2 py-0.5 rounded border border-slate-700/40">
+              Local Drafts
             </span>
           </div>
 

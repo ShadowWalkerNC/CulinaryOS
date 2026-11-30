@@ -69,7 +69,7 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
                 type="button"
                 onClick={() => setPaletteOpen(true)}
                 aria-label="Open command palette"
-                className="relative flex items-center w-full h-9 pl-9 pr-14 rounded-lg bg-[#0a0e16] border border-slate-800 hover:border-amber-500/60 text-slate-500 text-xs transition-colors active:scale-[0.99] cursor-pointer"
+                className="relative flex items-center w-full h-12 min-h-[48px] pl-9 pr-14 rounded-lg bg-[#0a0e16] border border-slate-800 hover:border-amber-500/60 text-slate-500 text-xs transition-colors active:scale-[0.99] cursor-pointer"
               >
                 <Search className="w-4 h-4 absolute left-3 text-slate-400 pointer-events-none" />
                 <span className="font-medium">Search modules...</span>

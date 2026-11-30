@@ -12,10 +12,9 @@ import {
   RefreshCw,
   Users,
 } from '@culinaryos/ui';
-import { apiHeaders, getApiBase, getTenantId } from '@culinaryos/shared';
+import { apiHeaders, getApiBase } from '@culinaryos/shared';
 
 const API = getApiBase();
-const TENANT_ID = getTenantId();
 
 interface Reservation {
   id: string;
@@ -75,7 +74,7 @@ export function ReservationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API}/v1/reservations`, { headers: apiHeaders(TENANT_ID) });
+      const res = await fetch(`${API}/v1/reservations`, { headers: apiHeaders() });
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const body = await res.json();
       setReservations(Array.isArray(body?.data) ? body.data : []);
@@ -99,7 +98,7 @@ export function ReservationsPage() {
     try {
       const res = await fetch(`${API}/v1/reservations`, {
         method: 'POST',
-        headers: apiHeaders(TENANT_ID),
+        headers: apiHeaders(),
         body: JSON.stringify({
           guest_name: guestName.trim(),
           party_size: Math.max(1, parseInt(partySize || '2', 10)),
@@ -109,7 +108,7 @@ export function ReservationsPage() {
         }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.ok === false) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
+      if (!res.ok || body?.ok !== true) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
       setNotice(`Reservation confirmed for ${guestName.trim()}.`);
       setGuestName('');
       setPartySize('2');
@@ -134,11 +133,11 @@ export function ReservationsPage() {
     try {
       const res = await fetch(`${API}/v1/reservations/${encodeURIComponent(r.id)}/status`, {
         method: 'PATCH',
-        headers: apiHeaders(TENANT_ID),
+        headers: apiHeaders(),
         body: JSON.stringify({ status }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.ok === false) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
+      if (!res.ok || body?.ok !== true) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
       await fetchReservations();
     } catch (err: any) {
       setError(err?.message ?? 'Status was not updated.');
@@ -153,10 +152,10 @@ export function ReservationsPage() {
     try {
       const res = await fetch(`${API}/v1/reservations/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: apiHeaders(TENANT_ID),
+        headers: apiHeaders(),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok || body?.ok === false) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
+      if (!res.ok || body?.ok !== true) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
       setConfirmCancelId(null);
       await fetchReservations();
     } catch (err: any) {
@@ -179,7 +178,7 @@ export function ReservationsPage() {
         <div>
           <h1 className="text-xl font-black text-foreground uppercase tracking-wider">Reservations Book</h1>
           <p className="text-xs text-muted-foreground mt-1 font-medium">
-            Live book from the local workstation. No cached or demo rows are ever shown.
+            Showing {reservations.length} booking{reservations.length === 1 ? '' : 's'} on file at the local workstation.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -200,7 +199,7 @@ export function ReservationsPage() {
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{notice}</span>
           </div>
-          <Button variant="link" className="h-auto px-0 py-0 text-inherit min-h-[44px]" onClick={() => setNotice(null)}>
+          <Button variant="link" className="h-auto px-0 py-0 text-inherit min-h-[48px]" onClick={() => setNotice(null)}>
             Dismiss
           </Button>
         </div>
@@ -212,7 +211,7 @@ export function ReservationsPage() {
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
-          <Button variant="link" className="h-auto px-0 py-0 text-inherit min-h-[44px]" onClick={() => void fetchReservations()}>
+          <Button variant="link" className="h-auto px-0 py-0 text-inherit min-h-[48px]" onClick={() => void fetchReservations()}>
             Retry
           </Button>
         </div>
@@ -257,6 +256,8 @@ export function ReservationsPage() {
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <p className="text-xs text-muted-foreground font-bold text-center py-10">Loading reservations from the workstation…</p>
+        ) : error ? (
+          <p className="text-xs text-muted-foreground font-bold text-center py-10">The book could not be loaded.</p>
         ) : reservations.length === 0 ? (
           <p className="text-xs text-muted-foreground font-bold text-center py-10">
             No reservations on file. Create the first booking above.
@@ -266,7 +267,7 @@ export function ReservationsPage() {
             {reservations.map((r) => {
               const advance = nextStatus(r.status);
               const confirming = confirmCancelId === r.id;
-              const busy = actingId === r.id;
+              const busy = actingId !== null;
               return (
                 <div key={r.id} className="p-4 flex flex-col md:flex-row md:items-center gap-3">
                   <div className="flex-1 min-w-0">

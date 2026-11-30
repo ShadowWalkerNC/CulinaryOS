@@ -51,6 +51,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const rank = ROLE_RANK[role ?? ''] ?? 1;
   const items = useMemo(() => {
@@ -64,10 +66,14 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
   useEffect(() => {
     if (open) {
+      openerRef.current = document.activeElement as HTMLElement | null;
       setQuery('');
       setActive(0);
       const t = setTimeout(() => inputRef.current?.focus(), 0);
-      return () => clearTimeout(t);
+      return () => {
+        clearTimeout(t);
+        openerRef.current?.focus?.();
+      };
     }
   }, [open ]);
 
@@ -88,7 +94,27 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     navigate(to);
   }
 
-  function onKeyDown(e: React.KeyboardEvent) {
+  // Dialog-level keys: arrows/enter/escape work from anywhere inside the
+  // overlay (input or options), and Tab cycles within the dialog.
+  function onDialogKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Tab') {
+      const root = containerRef.current;
+      if (!root) return;
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>('input, button'));
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
+      const idx = focusables.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (idx <= 0) last.focus();
+        else focusables[idx - 1]?.focus();
+      } else {
+        if (idx === -1 || idx >= focusables.length - 1) first.focus();
+        else focusables[idx + 1]?.focus();
+      }
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((a) => (items.length === 0 ? 0 : (a + 1) % items.length));
@@ -108,7 +134,14 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center p-4 pt-[12vh] bg-slate-950/70 backdrop-blur-xs animate-fadeIn">
       <div className="absolute inset-0" onClick={onClose} />
-      <div className="relative w-full max-w-lg bg-[#121824] border border-slate-700/60 rounded-2xl shadow-2xl overflow-hidden animate-scaleUp">
+      <div
+        ref={containerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        onKeyDown={onDialogKeyDown}
+        className="relative w-full max-w-lg bg-[#121824] border border-slate-700/60 rounded-2xl shadow-2xl overflow-hidden animate-scaleUp"
+      >
         <div className="flex items-center gap-2.5 px-4 border-b border-slate-800">
           <Search className="w-4 h-4 text-amber-400 shrink-0" />
           <input
@@ -116,16 +149,19 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
             placeholder="Jump to a module..."
             aria-label="Command palette search"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-listbox"
+            aria-activedescendant={items.length > 0 ? `palette-option-${active}` : undefined}
             className="flex-1 min-h-[52px] bg-transparent text-sm font-semibold text-slate-100 placeholder:text-slate-500 outline-none"
           />
           <kbd className="px-1.5 py-0.5 rounded bg-[#1c2028] border border-slate-700 text-slate-400 text-[10px] font-mono font-bold shrink-0">
             ESC
           </kbd>
         </div>
-        <div ref={listRef} role="listbox" aria-label="Admin modules" className="max-h-[50vh] overflow-y-auto p-2">
+        <div ref={listRef} id="palette-listbox" role="listbox" aria-label="Admin modules" className="max-h-[50vh] overflow-y-auto p-2 space-y-2">
           {items.length === 0 && (
             <p className="text-xs text-slate-500 font-semibold text-center py-6">
               No modules match “{query.trim()}”.
@@ -136,6 +172,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
               key={item.to}
               type="button"
               role="option"
+              id={`palette-option-${idx}`}
               aria-selected={idx === active}
               data-palette-active={idx === active}
               onClick={() => go(item.to)}
