@@ -812,6 +812,8 @@ async fn health(State(svc): State<StandaloneService>) -> ApiReply {
         json!({
             "service": "culinaryos-rust-standalone",
             "status": "healthy",
+            "version": option_env!("CULINARYOS_VERSION").unwrap_or("1.3.2"),
+            "gitSha": option_env!("CULINARYOS_GIT_SHA").unwrap_or("unpinned"),
             "engine": "embedded-local-db",
             "siteId": guard.store.site_id(),
             "cloudConnected": guard.cloud.is_connected(),
@@ -828,6 +830,8 @@ async fn ready(State(svc): State<StandaloneService>) -> ApiReply {
         StatusCode::OK,
         json!({
             "status": "ready",
+            "version": option_env!("CULINARYOS_VERSION").unwrap_or("1.3.2"),
+            "gitSha": option_env!("CULINARYOS_GIT_SHA").unwrap_or("unpinned"),
             "database": "embedded",
             "siteId": guard.store.site_id(),
             "pendingCloudOutbox": guard.store.pending_outbox_len(),
@@ -1487,6 +1491,7 @@ async fn update_staff_handler(
     with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
         body.pin.as_deref().map(|pin| (pin, Some(id))), |guard, _, pin| {
             let member = guard.store.update_staff_with_pin(id, body.name, body.role, pin)?;
+            guard.sessions.retain(|_, session| session.staff_id != id);
             ok(StatusCode::OK, staff_response(&member))
         }).await
 }
@@ -2135,6 +2140,16 @@ async fn hardware_kick_drawer_handler(
     send_esc_pos(&svc, &body, vec![0x1b, 0x70, pin_byte, 0x19, 0xfa]).await
 }
 
+fn is_local_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
+    }
+}
+
 async fn send_esc_pos(svc: &StandaloneService, body: &Value, bytes: Vec<u8>) -> ApiReply {
     let bytes_sent = bytes.len();
     if body["loopback"] == true {
@@ -2157,6 +2172,13 @@ async fn send_esc_pos(svc: &StandaloneService, body: &Value, bytes: Vec<u8>) -> 
         return unavailable(StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED",
             "No physical ESC/POS printer configured; use manual cash drawer key.");
     };
+    let forbidden = || {
+        unavailable(StatusCode::FORBIDDEN, "HARDWARE_TARGET_FORBIDDEN",
+            "ESC/POS printer target must be a loopback or local LAN IP")
+    };
+    if host.parse::<IpAddr>().is_ok_and(|ip| !is_local_lan_ip(ip)) {
+        return forbidden();
+    }
     let port = body.get("port").or_else(|| settings.get("printerPort")).or_else(|| settings.get("networkPort"));
     let port = match port {
         Some(port) => port.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0)
@@ -2170,18 +2192,26 @@ async fn send_esc_pos(svc: &StandaloneService, body: &Value, bytes: Vec<u8>) -> 
     };
     let endpoint = target.clone();
     // ponytail: blocking TCP per print on a single station; move device dispatch to site.rs for multiple stations.
-    let sent = tokio::task::spawn_blocking(move || -> io::Result<()> {
+    let sent = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+        // ponytail: allow only local LAN IPs and dial the same addresses we checked.
+        let addrs: Vec<_> = endpoint.to_socket_addrs()?.collect();
+        if addrs.is_empty() || addrs.iter().any(|addr| !is_local_lan_ip(addr.ip())) {
+            return Ok(false);
+        }
         let timeout = Duration::from_millis(1500);
-        let mut stream = endpoint.to_socket_addrs()?
+        let mut stream = addrs.into_iter()
             .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
             .ok_or_else(|| io::Error::other("No printer address reachable"))?;
         stream.set_write_timeout(Some(timeout))?;
         stream.write_all(&bytes)?;
-        stream.flush()
+        stream.flush()?;
+        Ok(true)
     }).await.map_err(|_| LocalStoreError::Storage)?;
-    if sent.is_err() {
-        return unavailable(StatusCode::SERVICE_UNAVAILABLE, "HARDWARE_UNREACHABLE",
-            "Could not send to the ESC/POS printer; use manual cash drawer key.");
+    match sent {
+        Ok(true) => {}
+        Ok(false) => return forbidden(),
+        Err(_) => return unavailable(StatusCode::SERVICE_UNAVAILABLE, "HARDWARE_UNREACHABLE",
+            "Could not send to the ESC/POS printer; use manual cash drawer key."),
     }
     ok(StatusCode::OK, json!({
         "status": "sent", "transport": "tcp", "target": target, "bytesSent": bytes_sent, "manualDrawerFallback": false,
@@ -3896,14 +3926,37 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
     }
 
     async function closeShift() {
-      if (confirm('Close shift, balance drawer, and archive daily report?')) {
-        await fetch('/v1/reports/z-report/close', {
+      if (!confirm('Close shift, balance drawer, and archive daily report?')) return;
+      const managerPin = prompt('Enter manager PIN:')?.trim();
+      if (managerPin === undefined) return;
+      if (!/^\d{4,8}$/.test(managerPin)) {
+        alert('Enter a valid manager PIN.');
+        return;
+      }
+      const cash = prompt('Enter counted cash in dollars (for example, 125.50):')?.trim();
+      if (cash === undefined) return;
+      const parts = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cash);
+      const counted_cash_cents = parts
+        ? Number(parts[1]) * 100 + Number((parts[2] || '').padEnd(2, '0'))
+        : NaN;
+      if (!Number.isSafeInteger(counted_cash_cents)) {
+        alert('Enter a nonnegative dollar amount with up to two decimal places.');
+        return;
+      }
+      try {
+        const res = await fetch('/v1/reports/z-report/close', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ counted_cash_cents: 20000 })
+          body: JSON.stringify({ managerPin, counted_cash_cents })
         });
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.error?.message || 'Could not close shift (HTTP ' + res.status + ').');
+        }
         alert('Day closed and recorded to local store.');
         closeZReportModal();
+      } catch (e) {
+        alert('Close failed: ' + e.message);
       }
     }
 
@@ -4125,7 +4178,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
       <div class="brand-mark">OS</div>
       <div>
         <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">CULINARYOS WORKSTATION INSTALLER</div>
-        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE v1.3.1 • FIRST-RUN SETUP WIZARD</div>
+        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE v1.3.2 • FIRST-RUN SETUP WIZARD</div>
       </div>
     </div>
     <span class="badge">ENGINE: #![FORBID(UNSAFE_CODE)]</span>
@@ -4479,6 +4532,8 @@ mod tests {
         drop(listener);
         for (uri, body, expected, code) in [
             ("/v1/hardware/kick-drawer", None, StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),
+            ("/v1/hardware/kick-drawer", Some(json!({"ip": "8.8.8.8"})),
+                StatusCode::FORBIDDEN, "HARDWARE_TARGET_FORBIDDEN"),
             ("/v1/drawers/open", None, StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),
             ("/v1/hardware/print", Some(json!({"text": "Receipt"})),
                 StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),

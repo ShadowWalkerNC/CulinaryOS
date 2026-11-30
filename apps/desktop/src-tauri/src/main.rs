@@ -229,7 +229,9 @@ fn resolve_bind_addr(args: &[String]) -> SocketAddr {
 async fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("CulinaryOS Standalone Native Rust Desktop Workstation v1.3.1");
+        let version = option_env!("CULINARYOS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        let git_sha = option_env!("CULINARYOS_GIT_SHA").unwrap_or("unpinned");
+        println!("CulinaryOS Standalone Native Rust Desktop Workstation v{version} ({git_sha})");
         println!("Toast & Square Open-Source Industrial Alternative");
         println!();
         println!("Usage: culinaryos-desktop.exe [OPTIONS]");

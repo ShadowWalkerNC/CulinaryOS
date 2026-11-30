@@ -32,7 +32,8 @@ fn default_site_id() -> Uuid {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+    // ponytail: loopback by default; use HOST=0.0.0.0 explicitly for LAN behind auth/TLS.
+    let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
