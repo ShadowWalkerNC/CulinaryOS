@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">Amber OS Icon Mark</title>
+  <desc id="logo-desc">A precision chamfered deep charcoal frame housing a warm amber geometric A-frame beacon and an emerald operational status node.</desc>
+  <defs>
+    <style>
+      .frame-stroke { stroke: url(#amber-stroke); stroke-width: 3; fill: url(#charcoal-fill); }
+      .grid-hairline { stroke: #263248; stroke-width: 1.25; fill: none; }
+      .monogram-primary { fill: url(#amber-fill); }
+      .monogram-cut { fill: #090D16; }
+      .pass-bar { fill: #F8FAFC; }
+      .status-node { fill: #10B981; }
+    </style>
+    <linearGradient id="charcoal-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#121824" />
+      <stop offset="100%" stop-color="#090D16" />
+    </linearGradient>
+    <linearGradient id="amber-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="amber-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <g id="icon">
+    <polygon class="frame-stroke" points="24,10 104,10 118,24 118,104 104,118 24,118 10,104 10,24" />
+    <polygon class="grid-hairline" points="29,19 99,19 109,29 109,99 99,109 29,109 19,99 19,29" />
+    <path class="monogram-primary" d="M64 28 L96 98 L81 98 L64 59 L47 98 L32 98 Z" />
+    <polygon class="monogram-cut" points="64,68 72,86 56,86" />
+    <rect class="pass-bar" x="45" y="79" width="38" height="7" rx="3.5" />
+    <circle class="status-node" cx="64" cy="28" r="5" />
+  </g>
+</svg>

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">Amber OS Vertical Lockup</title>
+  <desc id="logo-desc">Centered Amber OS geometric A-frame beacon icon stacked above the Amber OS wordmark and tagline on a deep charcoal panel.</desc>
+  <defs>
+    <style>
+      .backdrop { fill: #090D16; stroke: #263248; stroke-width: 2; }
+      .frame-stroke { stroke: url(#amber-stroke); stroke-width: 2.5; fill: #121824; }
+      .monogram-primary { fill: url(#amber-fill); }
+      .pass-bar { fill: #F8FAFC; }
+      .status-node { fill: #10B981; }
+      .word-amber { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 32px; font-weight: 800; letter-spacing: -0.02em; fill: #F8FAFC; text-anchor: middle; }
+      .word-os { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 32px; font-weight: 800; letter-spacing: -0.02em; fill: #F59E0B; }
+      .tagline { font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 9.5px; font-weight: 600; letter-spacing: 0.14em; fill: #94A3B8; text-anchor: middle; }
+    </style>
+    <linearGradient id="amber-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="amber-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect class="backdrop" x="2" y="2" width="236" height="236" rx="20" />
+  <g id="icon" transform="translate(64, 24) scale(0.875)">
+    <polygon class="frame-stroke" points="24,10 104,10 118,24 118,104 104,118 24,118 10,104 10,24" />
+    <path class="monogram-primary" d="M64 28 L96 98 L81 98 L64 59 L47 98 L32 98 Z" />
+    <rect class="pass-bar" x="45" y="79" width="38" height="7" rx="3.5" />
+    <circle class="status-node" cx="64" cy="28" r="5" />
+  </g>
+  <g id="wordmark">
+    <text x="120" y="176" class="word-amber">Amber <tspan class="word-os">OS</tspan></text>
+    <text x="120" y="200" class="tagline">UNIFIED HOSPITALITY OS</text>
+  </g>
+</svg>
