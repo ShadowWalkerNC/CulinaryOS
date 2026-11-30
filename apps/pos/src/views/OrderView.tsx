@@ -72,7 +72,7 @@ export function OrderView() {
   if (isLoading || !order) {
     return (
       <div className="flex justify-center items-center h-full">
-        <div className="w-6 h-6 border-2 border-[#0f172a] border-t-transparent rounded-full animate-spin" />
+        <div className="w-6 h-6 border-2 border-foreground border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
@@ -230,39 +230,39 @@ export function OrderView() {
   }
 
   return (
-    <div className="flex flex-col h-full bg-white relative">
+    <div className="flex flex-col h-full bg-card relative">
       {/* Toast Notification Banner */}
       {toastMessage && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-[#0f172a] text-white text-xs font-bold px-4 py-2 rounded-full shadow-lg z-50 animate-bounce">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-[#0f172a] dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold px-4 py-2 rounded-full shadow-lg z-50 animate-bounce">
           {toastMessage}
         </div>
       )}
 
       {/* Ticket Header */}
-      <div className="p-3.5 border-b border-[#e5e7eb] flex items-center justify-between shrink-0 bg-[#f8f9fa]">
+      <div className="p-3.5 border-b border-border flex items-center justify-between shrink-0 bg-muted/60">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-black text-[#1f2937] uppercase tracking-wider">
+            <h2 className="text-sm font-black text-foreground uppercase tracking-wider">
               {order.table_number ? `Table ${order.table_number}` : 'Takeaway'}
             </h2>
             <span
               className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
                 order.status === 'open'
-                  ? 'bg-amber-100 text-amber-800'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                   : order.status === 'sent'
-                  ? 'bg-blue-100 text-blue-800'
+                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300'
                   : order.status === 'in-progress'
-                  ? 'bg-purple-100 text-purple-800'
+                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-300'
                   : order.status === 'ready'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-gray-100 text-gray-800'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  : 'bg-gray-100 text-gray-800 dark:bg-slate-500/25 dark:text-slate-300'
               }`}
             >
               {order.status}
             </span>
           </div>
           {order.server_name && (
-            <p className="text-[10px] text-[#6b7280] font-bold mt-0.5">Server: {order.server_name}</p>
+            <p className="text-[10px] text-muted-foreground font-bold mt-0.5">Server: {order.server_name}</p>
           )}
         </div>
 
@@ -273,13 +273,13 @@ export function OrderView() {
             title="Pop Cash Drawer"
             className="text-xs font-black uppercase gap-1.5 min-h-[44px] sm:min-h-[48px] px-3.5 rounded-xl active:scale-[0.97]"
           >
-            <KeyRound className="w-4 h-4 text-amber-600" />
+            <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             <span>Drawer</span>
           </Button>
           <Button
             variant="outline"
             onClick={() => setActiveOrder(null)}
-            className="text-xs font-black uppercase min-h-[44px] sm:min-h-[48px] px-3 rounded-xl active:scale-[0.97] text-slate-600 hover:text-slate-950"
+            className="text-xs font-black uppercase min-h-[44px] sm:min-h-[48px] px-3 rounded-xl active:scale-[0.97] text-muted-foreground hover:text-foreground"
           >
             Close
           </Button>
@@ -287,11 +287,11 @@ export function OrderView() {
       </div>
 
       {/* Ticket Items (Scrollable) */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-white">
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-card">
         {order.items?.length === 0 ? (
-          <div className="text-center text-[#9ca3af] mt-16 p-4">
+          <div className="text-center text-cos-text-dim mt-16 p-4">
             <p className="text-xs font-bold uppercase tracking-wider">Ticket Empty</p>
-            <p className="text-[10px] text-[#9ca3af] mt-1 leading-normal">
+            <p className="text-[10px] text-muted-foreground mt-1 leading-normal">
               Tap items on the menu grid to add to this ticket.
             </p>
           </div>
@@ -299,46 +299,46 @@ export function OrderView() {
           order.items?.map((item: any) => (
             <div
               key={item.id}
-              className={`border-b border-[#f3f4f6] pb-2 flex justify-between items-start text-xs ${
-                item.is_voided ? 'opacity-40 line-through bg-rose-50/50 p-1.5 rounded-lg' : ''
+              className={`border-b border-border/60 pb-2 flex justify-between items-start text-xs ${
+                item.is_voided ? 'opacity-40 line-through bg-rose-50/50 dark:bg-rose-500/10 p-1.5 rounded-lg' : ''
               }`}
             >
               <div className="flex-1 pr-2">
-                <p className="text-[#1f2937] font-bold flex items-center gap-1">
+                <p className="text-foreground font-bold flex items-center gap-1">
                   {item.quantity > 1 && (
-                    <span className="text-[#0f172a] font-black">{item.quantity}x</span>
+                    <span className="text-foreground font-black">{item.quantity}x</span>
                   )}
                   <span>{item.name}</span>
-                  <span className="text-[9px] font-extrabold bg-[#f3f4f6] text-[#6b7280] px-1 py-0.2 rounded ml-1">
+                  <span className="text-[9px] font-extrabold bg-muted text-muted-foreground px-1 py-0.2 rounded ml-1">
                     S{item.seat_number ?? 1}
                   </span>
                   <span className={`text-[9px] font-black px-1.5 py-0.2 rounded ml-1 ${
                     (item.course_number || 1) === 1
-                      ? 'bg-blue-100 text-blue-800'
+                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300'
                       : (item.course_number || 1) === 2
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-rose-100 text-rose-800'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                      : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
                   }`}>
                     C{item.course_number || 1}
                   </span>
                   {item.is_voided && (
-                    <span className="text-[8px] font-black bg-rose-100 text-rose-800 px-1 rounded uppercase">
+                    <span className="text-[8px] font-black bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 px-1 rounded uppercase">
                       VOIDED ({item.void_reason || 'mistake'})
                     </span>
                   )}
                 </p>
                 {item.modifiers?.map((m: any) => (
-                  <p key={m.id || m.name} className="text-[#6b7280] text-[10px] ml-3">
+                  <p key={m.id || m.name} className="text-muted-foreground text-[10px] ml-3">
                     — {m.name}
                   </p>
                 ))}
                 {item.notes && (
-                  <p className="text-[#f59e0b] text-[10px] ml-3 italic">{item.notes}</p>
+                  <p className="text-[#b45309] dark:text-[#f59e0b] text-[10px] ml-3 italic">{item.notes}</p>
                 )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <p className="text-[#1f2937] font-bold font-mono">
+                <p className="text-foreground font-bold font-mono">
                   ${((item.line_total || item.unit_price * (item.quantity || 1)) / 100).toFixed(2)}
                 </p>
                 {!item.is_voided && (
@@ -352,16 +352,16 @@ export function OrderView() {
                         setCustomItemSeat(item.seat_number || 1);
                       }}
                       title="Edit kitchen instructions or seat"
-                      className="min-h-[44px] min-w-[44px] sm:min-h-[48px] sm:min-w-[48px] rounded-xl hover:bg-slate-200 active:scale-[0.97]"
+                      className="min-h-[44px] min-w-[44px] sm:min-h-[48px] sm:min-w-[48px] rounded-xl hover:bg-muted active:scale-[0.97]"
                     >
-                      <Tag className="w-4 h-4 text-slate-600" />
+                      <Tag className="w-4 h-4 text-muted-foreground" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
                       onClick={() => initiateVoidItem(item.id)}
                       title="Void line item"
-                      className="min-h-[44px] min-w-[44px] sm:min-h-[48px] sm:min-w-[48px] rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 active:scale-[0.97]"
+                      className="min-h-[44px] min-w-[44px] sm:min-h-[48px] sm:min-w-[48px] rounded-xl text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 active:scale-[0.97]"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -374,8 +374,8 @@ export function OrderView() {
       </div>
 
       {/* Ticket Totals & Operations */}
-      <div className="p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t-2 border-[#e5e7eb] bg-[#f8f9fa] shrink-0 space-y-3 sticky bottom-0 z-10 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.25)]">
-        <div className="space-y-1 text-[11px] text-[#6b7280]">
+      <div className="p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t-2 border-border bg-muted/60 shrink-0 space-y-3 sticky bottom-0 z-10 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.25)]">
+        <div className="space-y-1 text-[11px] text-muted-foreground">
           <div className="flex justify-between">
             <span>Subtotal</span>
             <span className="font-mono">${(subtotal / 100).toFixed(2)}</span>
@@ -390,7 +390,7 @@ export function OrderView() {
 
           {/* Multi-Rate Tax Breakdown */}
           {taxResult.breakdown.alcohol.taxAmountCents > 0 ? (
-            <div className="space-y-0.5 border-t border-dashed border-[#e2e8f0] pt-1">
+            <div className="space-y-0.5 border-t border-dashed border-border pt-1">
               <div className="flex justify-between text-[10px]">
                 <span>Food Tax (8.25%)</span>
                 <span className="font-mono">
@@ -411,9 +411,9 @@ export function OrderView() {
             </div>
           )}
 
-          <div className="flex justify-between text-xs text-[#1f2937] font-black pt-1.5 border-t border-[#e5e7eb] uppercase">
+          <div className="flex justify-between text-xs text-foreground font-black pt-1.5 border-t border-border uppercase">
             <span>Total</span>
-            <span className="font-mono text-[#0f172a]">${(total / 100).toFixed(2)}</span>
+            <span className="font-mono text-foreground">${(total / 100).toFixed(2)}</span>
           </div>
         </div>
 
@@ -432,7 +432,7 @@ export function OrderView() {
               }}
               isLoading={firing}
               disabled={firing || !order.items?.length}
-              variant="success"
+              variant="warning"
               className="col-span-3 min-h-[48px] py-3 uppercase tracking-wider gap-2"
             >
               <Flame className="w-4 h-4" />
@@ -476,7 +476,7 @@ export function OrderView() {
 
               <Button
                 onClick={() => setView('checkout')}
-                variant="brand"
+                variant="warning"
                 className="col-span-3 min-h-[48px] py-3 uppercase tracking-wider gap-2"
               >
                 <CreditCard className="w-4 h-4" />
@@ -489,27 +489,27 @@ export function OrderView() {
             variant="ghost"
             onClick={initiateVoidOrder}
             disabled={voiding}
-            className="min-h-[48px] bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-600 rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-rose-200 shadow-xs [&>span]:flex-col [&>span]:gap-1"
+            className="min-h-[48px] bg-card hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-rose-200 dark:border-rose-500/40 shadow-xs [&>span]:flex-col [&>span]:gap-1"
           >
-            <Trash2 className="w-4 h-4 text-rose-600" />
+            <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
             <span>{isPostSend ? 'Void (PIN)' : 'Void'}</span>
           </Button>
 
           <Button
             variant="ghost"
             onClick={() => setShowDiscountModal(true)}
-            className="min-h-[48px] bg-white hover:bg-blue-50 text-[#0f172a] hover:text-[#0f172a] rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-[#e5e7eb] shadow-xs [&>span]:flex-col [&>span]:gap-1"
+            className="min-h-[48px] bg-card hover:bg-blue-50 dark:hover:bg-blue-500/15 text-foreground rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-border shadow-xs [&>span]:flex-col [&>span]:gap-1"
           >
-            <Tag className="w-4 h-4 text-slate-700" />
+            <Tag className="w-4 h-4 text-muted-foreground" />
             <span>Promo</span>
           </Button>
 
           <Button
             variant="ghost"
             onClick={() => setView('menu')}
-            className="min-h-[48px] bg-white hover:bg-blue-50 text-[#0f172a] hover:text-[#0f172a] rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-[#e5e7eb] shadow-xs [&>span]:flex-col [&>span]:gap-1"
+            className="min-h-[48px] bg-card hover:bg-blue-50 dark:hover:bg-blue-500/15 text-foreground rounded-xl py-2.5 text-[11px] font-black uppercase border-2 border-border shadow-xs [&>span]:flex-col [&>span]:gap-1"
           >
-            <ClipboardList className="w-4 h-4 text-slate-700" />
+            <ClipboardList className="w-4 h-4 text-muted-foreground" />
             <span>Menu</span>
           </Button>
         </div>
@@ -518,71 +518,71 @@ export function OrderView() {
       {/* Coupon Discounts & Promo Modal */}
       {showDiscountModal && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-2xl max-w-xs w-full p-5 shadow-2xl space-y-4">
-            <div className="border-b border-[#e5e7eb] pb-2 flex justify-between items-center">
+          <div className="bg-card border border-border rounded-2xl max-w-xs w-full p-5 shadow-2xl space-y-4">
+            <div className="border-b border-border pb-2 flex justify-between items-center">
               <div>
-                <span className="text-[9px] font-black text-[#0f172a] uppercase tracking-wider block">
+                <span className="text-[9px] font-black text-foreground uppercase tracking-wider block">
                   Ticket Savings
                 </span>
-                <h3 className="text-sm font-black text-[#1f2937] uppercase">Coupon Discounts</h3>
+                <h3 className="text-sm font-black text-foreground uppercase">Coupon Discounts</h3>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => setShowDiscountModal(false)}
                 aria-label="Close discount modal"
-                className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-slate-900 active:scale-[0.97]"
+                className="min-h-[44px] min-w-[44px] rounded-xl text-muted-foreground hover:text-foreground active:scale-[0.97]"
               >
                 <X className="w-5 h-5" />
               </Button>
             </div>
 
             <div className="space-y-2">
-              <span className="text-[10px] font-black text-[#6b7280] uppercase block">Preset Promotions</span>
+              <span className="text-[10px] font-black text-muted-foreground uppercase block">Preset Promotions</span>
               <div className="grid grid-cols-1 gap-1.5">
                 <Button
                   variant="ghost"
                   onClick={() => handleSetDiscount(10, 0)}
-                  className="w-full bg-[#f8f9fa] hover:bg-[#0f172a0d] border border-[#e5e7eb] hover:border-[#0f172a] hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
+                  className="w-full bg-muted/60 hover:bg-muted border border-border hover:border-ring hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
                 >
-                  <span className="text-xs font-bold text-[#1f2937]">10% Senior / Military Off</span>
-                  <span className="text-[10px] font-black text-[#0f172a]">10% OFF</span>
+                  <span className="text-xs font-bold text-foreground">10% Senior / Military Off</span>
+                  <span className="text-[10px] font-black text-foreground">10% OFF</span>
                 </Button>
 
                 <Button
                   variant="ghost"
                   onClick={() => handleSetDiscount(0, 500)}
-                  className="w-full bg-[#f8f9fa] hover:bg-[#0f172a0d] border border-[#e5e7eb] hover:border-[#0f172a] hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
+                  className="w-full bg-muted/60 hover:bg-muted border border-border hover:border-ring hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
                 >
-                  <span className="text-xs font-bold text-[#1f2937]">$5.00 Off Coupon</span>
-                  <span className="text-[10px] font-black text-[#0f172a]">-$5.00</span>
+                  <span className="text-xs font-bold text-foreground">$5.00 Off Coupon</span>
+                  <span className="text-[10px] font-black text-foreground">-$5.00</span>
                 </Button>
 
                 <Button
                   variant="ghost"
                   onClick={() => handleSetDiscount(15, 0)}
-                  className="w-full bg-[#f8f9fa] hover:bg-[#0f172a0d] border border-[#e5e7eb] hover:border-[#0f172a] hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
+                  className="w-full bg-muted/60 hover:bg-muted border border-border hover:border-ring hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
                 >
-                  <span className="text-xs font-bold text-[#1f2937]">15% VIP Patron Discount</span>
-                  <span className="text-[10px] font-black text-[#0f172a]">15% OFF</span>
+                  <span className="text-xs font-bold text-foreground">15% VIP Patron Discount</span>
+                  <span className="text-[10px] font-black text-foreground">15% OFF</span>
                 </Button>
 
                 <Button
                   variant="ghost"
                   onClick={() => handleSetDiscount(25, 0)}
-                  className="w-full bg-amber-50 hover:bg-amber-100 border border-amber-200 hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
+                  className="w-full bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 border border-amber-200 dark:border-amber-500/40 hover:text-inherit p-2.5 h-auto rounded-xl text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center"
                 >
-                  <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
-                    <Lock className="w-3 h-3 text-amber-700" />
+                  <span className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     <span>25% Manager Comp</span>
                   </span>
-                  <span className="text-[10px] font-black text-amber-800">PIN REQ</span>
+                  <span className="text-[10px] font-black text-amber-800 dark:text-amber-300">PIN REQ</span>
                 </Button>
               </div>
             </div>
 
-            <div className="border-t border-[#e5e7eb] pt-3 space-y-2">
-              <span className="text-[10px] font-black text-[#6b7280] uppercase block">
+            <div className="border-t border-border pt-3 space-y-2">
+              <span className="text-[10px] font-black text-muted-foreground uppercase block">
                 Custom Discount Override
               </span>
               <div className="grid grid-cols-2 gap-2">
@@ -591,14 +591,14 @@ export function OrderView() {
                   placeholder="Discount %"
                   value={customPercentInput}
                   onChange={(e) => setCustomPercentInput(e.target.value)}
-                  className="w-full bg-[#f9fafb] border border-[#cbd5e1] rounded-lg p-2 text-xs font-mono"
+                  className="w-full bg-background border border-input rounded-lg p-2 text-xs font-mono text-foreground"
                 />
                 <input
                   type="number"
                   placeholder="Flat ($)"
                   value={customFlatInput}
                   onChange={(e) => setCustomFlatInput(e.target.value)}
-                  className="w-full bg-[#f9fafb] border border-[#cbd5e1] rounded-lg p-2 text-xs font-mono"
+                  className="w-full bg-background border border-input rounded-lg p-2 text-xs font-mono text-foreground"
                 />
               </div>
               <Button
@@ -610,11 +610,11 @@ export function OrderView() {
               </Button>
             </div>
 
-            <div className="border-t border-[#e5e7eb] pt-2">
+            <div className="border-t border-border pt-2">
               <Button
                 variant="outline"
                 onClick={() => handleSetDiscount(0, 0)}
-                className="w-full bg-red-50 text-red-600 hover:bg-red-100 hover:text-red-600 border-red-200 text-[10px] font-bold uppercase"
+                className="w-full bg-red-50 text-red-600 hover:bg-red-100 hover:text-red-600 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25 dark:hover:text-red-300 dark:border-red-500/40 text-[10px] font-bold uppercase"
               >
                 Clear / Remove Discounts
               </Button>
@@ -628,14 +628,14 @@ export function OrderView() {
       {/* ============================================================ */}
       {showPinModal && (
         <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fadeIn">
-          <div className="bg-white border-2 border-slate-800 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-left">
-            <div className="border-b border-[#e5e7eb] pb-3 flex justify-between items-center">
+          <div className="bg-card border-2 border-border rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-left">
+            <div className="border-b border-border pb-3 flex justify-between items-center">
               <div className="flex items-center gap-2">
-                <div className="p-2 bg-amber-100 rounded-xl">
-                  <ShieldAlert className="w-5 h-5 text-amber-700" />
+                <div className="p-2 bg-amber-100 dark:bg-amber-500/20 rounded-xl">
+                  <ShieldAlert className="w-5 h-5 text-amber-700 dark:text-amber-400" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-[#0f172a] uppercase tracking-wider">
+                  <h3 className="text-sm font-black text-foreground uppercase tracking-wider">
                     {pinAction === 'void_order'
                       ? 'Post-Send Order Void'
                       : pinAction === 'void_item'
@@ -644,7 +644,7 @@ export function OrderView() {
                       ? 'Manual Drawer Open'
                       : 'Manager Authorization'}
                   </h3>
-                  <p className="text-[10px] text-[#64748b] font-medium">Security Gatekeeper & Audit Ledger</p>
+                  <p className="text-[10px] text-muted-foreground font-medium">Security Gatekeeper & Audit Ledger</p>
                 </div>
               </div>
               <Button
@@ -652,22 +652,22 @@ export function OrderView() {
                 size="icon"
                 onClick={() => setShowPinModal(false)}
                 aria-label="Close authorization modal"
-                className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-slate-900 active:scale-[0.97]"
+                className="min-h-[44px] min-w-[44px] rounded-xl text-muted-foreground hover:text-foreground active:scale-[0.97]"
               >
                 <X className="w-5 h-5" />
               </Button>
             </div>
 
             {pinError && (
-              <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-2.5 rounded-xl font-bold flex items-center gap-1.5">
-                <X className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs p-2.5 rounded-xl font-bold flex items-center gap-1.5">
+                <X className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                 <span>{pinError}</span>
               </div>
             )}
 
             {/* Manager PIN Input */}
             <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+              <label className="text-[10px] font-black text-muted-foreground uppercase tracking-wider block">
                 Manager Authorization PIN
               </label>
               <div className="relative">
@@ -684,7 +684,7 @@ export function OrderView() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleConfirmManagerPin();
                   }}
-                  className="w-full bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold"
+                  className="w-full bg-background border-2 border-input focus:border-ring rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold text-foreground outline-none"
                 />
               </div>
             </div>
@@ -692,13 +692,13 @@ export function OrderView() {
             {/* Reason Code Dropdown */}
             {pinAction !== 'open_drawer' && (
               <div className="space-y-1.5">
-                <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+                <label className="text-[10px] font-black text-muted-foreground uppercase tracking-wider block">
                   Mandatory Reason Code
                 </label>
                 <select
                   value={reasonCode}
                   onChange={(e) => setReasonCode(e.target.value)}
-                  className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-xl p-2.5 text-xs font-semibold text-[#1e293b]"
+                  className="w-full bg-background border border-input rounded-xl p-2.5 text-xs font-semibold text-foreground"
                 >
                   <option value="customer_change">Customer Changed Mind</option>
                   <option value="kitchen_error">Kitchen Error / Wrong Preparation</option>
@@ -715,19 +715,19 @@ export function OrderView() {
 
             {/* F3.2 Automated Waste Debiting Checkbox */}
             {(pinAction === 'void_order' || pinAction === 'void_item') && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-1">
+              <div className="p-3 bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/40 rounded-xl space-y-1">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={isCooked}
                     onChange={(e) => setIsCooked(e.target.checked)}
-                    className="w-4 h-4 text-rose-600 rounded border-gray-300 focus:ring-rose-500"
+                    className="w-4 h-4 text-rose-600 rounded border-input focus:ring-rose-500"
                   />
-                  <span className="text-xs font-bold text-rose-900">
+                  <span className="text-xs font-bold text-rose-900 dark:text-rose-200">
                     Food was prepped/cooked (Auto-log waste)
                   </span>
                 </label>
-                <p className="text-[10px] text-rose-700 ml-6 leading-tight">
+                <p className="text-[10px] text-rose-700 dark:text-rose-300 ml-6 leading-tight">
                   Automatically reduces inventory and writes scrap loss to the food cost variance ledger.
                 </p>
               </div>
@@ -740,7 +740,7 @@ export function OrderView() {
                 placeholder="Audit notes (optional)..."
                 value={pinNotes}
                 onChange={(e) => setPinNotes(e.target.value)}
-                className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-xl p-2 text-xs font-medium"
+                className="w-full bg-background border border-input rounded-xl p-2 text-xs font-medium text-foreground"
               />
             </div>
 
@@ -770,38 +770,38 @@ export function OrderView() {
       {/* Special Kitchen Notes & Seat Assignment Modal */}
       {editingItemNote && (
         <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 border border-slate-200 text-slate-900">
-            <div className="border-b border-slate-100 pb-2.5 flex justify-between items-start">
+          <div className="bg-card rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 border border-border text-foreground">
+            <div className="border-b border-border pb-2.5 flex justify-between items-start">
               <div>
-                <span className="text-[10px] font-black text-amber-600 uppercase tracking-wider block">Special Instructions</span>
-                <h3 className="text-sm font-black text-slate-900 uppercase truncate max-w-[240px]">{editingItemNote.name}</h3>
+                <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Special Instructions</span>
+                <h3 className="text-sm font-black text-foreground uppercase truncate max-w-[240px]">{editingItemNote.name}</h3>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => setEditingItemNote(null)}
                 aria-label="Close notes editor"
-                className="h-6 w-6 rounded-full"
+                className="min-h-[44px] min-w-[44px] rounded-full"
               >
-                <X className="w-3 h-3" />
+                <X className="w-4 h-4" />
               </Button>
             </div>
 
             <div className="space-y-3">
               <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Kitchen Note / Allergy Alert</label>
+                <label className="text-[11px] font-bold text-muted-foreground block mb-1">Kitchen Note / Allergy Alert</label>
                 <input
                   type="text"
                   value={customKitchenNote}
                   onChange={(e) => setCustomKitchenNote(e.target.value)}
                   placeholder="e.g. Extra crispy, dressing on side, gluten allergy..."
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-semibold outline-none focus:border-slate-900"
+                  className="w-full bg-background border border-input rounded-xl p-2.5 text-xs font-semibold text-foreground outline-none focus:border-ring"
                   autoFocus
                 />
               </div>
 
               <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Seat Number</label>
+                <label className="text-[11px] font-bold text-muted-foreground block mb-1">Seat Number</label>
                 <div className="grid grid-cols-5 gap-1.5">
                   {[1, 2, 3, 4, 0].map((s) => (
                     <Button
@@ -811,8 +811,8 @@ export function OrderView() {
                       onClick={() => setCustomItemSeat(s)}
                       className={`py-2 h-auto rounded-lg text-xs font-black ${
                         customItemSeat === s
-                          ? 'bg-slate-900 text-white shadow-xs hover:bg-slate-900 hover:text-white'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          ? 'bg-amber-500 text-slate-950 shadow-xs hover:bg-amber-500 hover:text-slate-950'
+                          : 'bg-card text-muted-foreground border border-border hover:text-foreground'
                       }`}
                     >
                       {s > 0 ? `S${s}` : 'All'}
@@ -822,7 +822,7 @@ export function OrderView() {
               </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-100 flex gap-2">
+            <div className="pt-2 border-t border-border flex gap-2">
               <Button
                 type="button"
                 variant="outline"

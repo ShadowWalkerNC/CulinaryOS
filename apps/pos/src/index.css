@@ -1,7 +1,21 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-body { background: #f8f9ff; color: #0b1c30; font-family: 'Inter', system-ui, sans-serif; margin: 0; }
+
+/* Amber OS POS canvas (Track 2 PR 2A). Surface tokens come from
+   @culinaryos/ui culinary-theme.css (:root light + .dark overrides);
+   this file only binds the document body to them and keeps the
+   Material Symbols helper. No Navy Stitch values remain here. */
+body {
+  background: var(--cos-bg, #f8f9fa);
+  color: var(--cos-text, #1f2937);
+  font-family: 'Inter', system-ui, sans-serif;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dark {
+  color-scheme: dark;
+}
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined';
   font-weight: normal;

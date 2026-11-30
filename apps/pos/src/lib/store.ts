@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { setSession } from '@culinaryos/auth';
 
 export type POSView = 'dashboard' | 'tables' | 'menu' | 'checkout' | 'tabs' | 'shifts' | 'staff' | 'recall' | 'settings' | 'reports' | 'cfd';
+export type POSTheme = 'light' | 'dark';
 
 interface Employee {
   name: string;
@@ -42,6 +43,31 @@ interface POSStore {
   closeDrawer: (drawerId: string) => void;
   setActiveDrawerId: (drawerId: string) => void;
   updateDrawerBalance: (drawerId: string, balanceCents: number) => void;
+
+  // Amber OS role-adaptive theme (Track 2 PR 2A). Effective theme resolves
+  // from the persisted manual override, else from the signed-in role
+  // (FOH roles -> light, manager/owner/admin -> dark per tokens roleDefaults).
+  theme: POSTheme;
+  themeOverride: POSTheme | null;
+  setThemeOverride: (t: POSTheme | null) => void;
+  resolveThemeForRole: (role?: string) => POSTheme;
+}
+
+const THEME_STORAGE_KEY = 'culinaryos_pos_theme';
+
+function loadStoredTheme(): POSTheme | null {
+  try {
+    const v = localStorage.getItem(THEME_STORAGE_KEY);
+    return v === 'light' || v === 'dark' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function themeForRole(role?: string): POSTheme {
+  const r = (role ?? '').toLowerCase();
+  if (/(owner|manager|admin|executive|supervisor)/.test(r)) return 'dark';
+  return 'light';
 }
 
 const DEFAULT_DRAWERS = [
@@ -73,7 +99,8 @@ export const usePOSStore = create<POSStore>((set, get) => ({
         accessToken: emp.accessToken,
       });
     }
-    set({ employee: emp, view: emp ? 'dashboard' : 'staff' });
+    const override = get().themeOverride;
+    set({ employee: emp, view: emp ? 'dashboard' : 'staff', theme: override ?? themeForRole(emp?.role) });
   },
   drawerBalance: 15000, // default $150.00 float
   setDrawerBalance: (bal) => {
@@ -136,4 +163,17 @@ export const usePOSStore = create<POSStore>((set, get) => ({
       drawers: state.drawers.map((d) => (d.id === drawerId ? { ...d, currentBalanceCents: balanceCents } : d)),
     }));
   },
+
+  theme: loadStoredTheme() ?? 'light',
+  themeOverride: loadStoredTheme(),
+  setThemeOverride: (t) => {
+    try {
+      if (t) localStorage.setItem(THEME_STORAGE_KEY, t);
+      else localStorage.removeItem(THEME_STORAGE_KEY);
+    } catch {
+      // Ephemeral session (private mode): keep the override in memory only.
+    }
+    set({ themeOverride: t, theme: t ?? themeForRole(get().employee?.role) });
+  },
+  resolveThemeForRole: (role) => themeForRole(role),
 }));

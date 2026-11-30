@@ -95,41 +95,41 @@ const DEFAULT_FLOOR_TABLES: FloorTable[] = [
 
 const STATUS_THEME: Record<TableStatus, { bg: string; border: string; text: string; badge: string; ring: string; dot: string }> = {
   available: {
-    bg: 'bg-emerald-50/80 hover:bg-emerald-100/90',
+    bg: 'bg-emerald-50/80 hover:bg-emerald-100/90 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25',
     border: 'border-emerald-500 ring-2 ring-emerald-400/40',
-    text: 'text-emerald-950',
+    text: 'text-emerald-950 dark:text-emerald-200',
     badge: 'bg-emerald-600 text-white',
     ring: 'ring-emerald-400/50',
     dot: 'bg-emerald-500',
   },
   occupied: {
-    bg: 'bg-amber-50/90 hover:bg-amber-100',
+    bg: 'bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25',
     border: 'border-amber-500 ring-2 ring-amber-400/40',
-    text: 'text-amber-950',
-    badge: 'bg-amber-600 text-white',
+    text: 'text-amber-950 dark:text-amber-200',
+    badge: 'bg-amber-500 text-slate-950',
     ring: 'ring-amber-500/50',
     dot: 'bg-amber-500',
   },
   paying: {
-    bg: 'bg-blue-50/90 hover:bg-blue-100',
+    bg: 'bg-blue-50/90 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25',
     border: 'border-blue-500 ring-2 ring-blue-400/40',
-    text: 'text-blue-950',
+    text: 'text-blue-950 dark:text-blue-200',
     badge: 'bg-blue-600 text-white',
     ring: 'ring-blue-400/50',
     dot: 'bg-blue-500',
   },
   reserved: {
-    bg: 'bg-indigo-50/80 hover:bg-indigo-100/90',
+    bg: 'bg-indigo-50/80 hover:bg-indigo-100/90 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25',
     border: 'border-indigo-500 ring-2 ring-indigo-400/40',
-    text: 'text-indigo-950',
+    text: 'text-indigo-950 dark:text-indigo-200',
     badge: 'bg-indigo-600 text-white',
     ring: 'ring-indigo-400/50',
     dot: 'bg-indigo-500',
   },
   dirty: {
-    bg: 'bg-slate-100 hover:bg-slate-200/90',
-    border: 'border-slate-400 ring-2 ring-slate-300',
-    text: 'text-slate-800',
+    bg: 'bg-slate-100 hover:bg-slate-200/90 dark:bg-slate-500/20 dark:hover:bg-slate-500/30',
+    border: 'border-slate-400 ring-2 ring-slate-300 dark:ring-slate-500/50',
+    text: 'text-slate-800 dark:text-slate-200',
     badge: 'bg-slate-500 text-white',
     ring: 'ring-slate-400/40',
     dot: 'bg-slate-400',
@@ -640,7 +640,7 @@ export function TablesView() {
         </DialogContent>
       </Dialog>
       {notice && (
-        <div role={notice.kind === 'error' ? 'alert' : 'status'} className={`p-3.5 rounded-2xl shadow-lg border flex items-center justify-between gap-3 animate-fadeIn shrink-0 ${notice.kind === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+        <div role={notice.kind === 'error' ? 'alert' : 'status'} className={`p-3.5 rounded-2xl shadow-lg border flex items-center justify-between gap-3 animate-fadeIn shrink-0 ${notice.kind === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-500/15 dark:border-rose-500/40 dark:text-rose-200' : 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-200'}`}>
           <div className="flex items-center gap-2.5 min-w-0">
             {notice.kind === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
             <span className="text-xs font-bold truncate">{notice.text}</span>
@@ -696,29 +696,29 @@ export function TablesView() {
           <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
             <div className="bg-secondary/70 border border-border px-3.5 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[85px]">
               <span className="text-[9px] font-black text-muted-foreground uppercase tracking-wider block">Occupied</span>
-              <span className="text-base font-black text-amber-600">
+              <span className="text-base font-black text-amber-600 dark:text-amber-400">
                 {occupiedCount} <span className="text-[10px] text-muted-foreground font-normal">/ {floorTables.length}</span>
               </span>
             </div>
 
             <div className="bg-secondary/70 border border-border px-3.5 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[85px]">
               <span className="text-[9px] font-black text-muted-foreground uppercase tracking-wider block">Paying</span>
-              <span className="text-base font-black text-blue-600">{payingCount}</span>
+              <span className="text-base font-black text-blue-600 dark:text-blue-400">{payingCount}</span>
             </div>
 
             <div className="bg-secondary/70 border border-border px-3.5 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[85px]">
               <span className="text-[9px] font-black text-muted-foreground uppercase tracking-wider block">Available</span>
-              <span className="text-base font-black text-emerald-600">{availableCount}</span>
+              <span className="text-base font-black text-emerald-600 dark:text-emerald-400">{availableCount}</span>
             </div>
 
             <div className="bg-secondary/70 border border-border px-3.5 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[85px]">
               <span className="text-[9px] font-black text-muted-foreground uppercase tracking-wider block">Reserved</span>
-              <span className="text-base font-black text-indigo-600">{reservedCount}</span>
+              <span className="text-base font-black text-indigo-600 dark:text-indigo-400">{reservedCount}</span>
             </div>
 
             <div className="bg-secondary/70 border border-border px-3.5 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[85px]">
               <span className="text-[9px] font-black text-muted-foreground uppercase tracking-wider block">Dirty</span>
-              <span className="text-base font-black text-slate-600">{dirtyCount}</span>
+              <span className="text-base font-black text-slate-600 dark:text-slate-400">{dirtyCount}</span>
             </div>
 
             <div className="bg-primary/5 border border-primary/20 px-4 py-2 rounded-xl text-center flex-1 lg:flex-none min-w-[120px]">
@@ -742,7 +742,7 @@ export function TablesView() {
                 onClick={() => setViewMode('map')}
                 className={`gap-1.5 px-3 py-1.5 h-auto rounded-lg text-xs font-black uppercase tracking-wider ${
                   viewMode === 'map'
-                    ? 'bg-orange-600 text-white shadow-xs hover:bg-orange-600 hover:text-white'
+                    ? 'bg-amber-500 text-slate-950 shadow-xs hover:bg-amber-500 hover:text-slate-950'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
@@ -1019,7 +1019,7 @@ export function TablesView() {
                 <div
                   key={table.id}
                   onClick={() => handleTableClick(table, activeOrder)}
-                  className={`border-2 ${theme.border} ${theme.bg} ${shapeStyle} transition-all duration-200 cursor-pointer shadow-md hover:shadow-xl hover:scale-[1.02] active:scale-98 relative flex flex-col justify-between min-h-[160px] group`}
+                  className={`border-2 ${theme.border} ${theme.bg} ${shapeStyle} transition-all duration-200 cursor-pointer shadow-md hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] relative flex flex-col justify-between min-h-[160px] group`}
                 >
                   <div className="flex justify-between items-start gap-2 w-full">
                     <div>
@@ -1045,14 +1045,14 @@ export function TablesView() {
                   </div>
 
                   {activeOrder ? (
-                    <div className={`my-2 p-2.5 bg-white/95 backdrop-blur-xs rounded-xl border ${effStatus === 'paying' ? 'border-blue-300' : 'border-amber-200'} space-y-1.5 shadow-2xs`}>
+                    <div className={`my-2 p-2.5 bg-card/95 backdrop-blur-xs rounded-xl border ${effStatus === 'paying' ? 'border-blue-300 dark:border-blue-500/50' : 'border-amber-200 dark:border-amber-500/50'} space-y-1.5 shadow-2xs`}>
                       <div className="flex justify-between items-center text-[11px] font-bold">
                         <div className="flex items-center gap-1 truncate">
                           <span className="text-foreground truncate font-black">
                             {activeOrder.server_name || 'Assigned Staff'}
                           </span>
                           {serverInfo && (
-                            <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-slate-100 text-slate-700 font-bold" title="Server Open Tables & Total Covers">
+                            <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-muted text-muted-foreground font-bold" title="Server Open Tables & Total Covers">
                               {serverInfo.tables} tbls • {serverInfo.covers} cvrs
                             </span>
                           )}
@@ -1110,8 +1110,8 @@ export function TablesView() {
             {/* Occupied Table Operations */}
             {selectedTableActiveOrder ? (
               <div className="space-y-4 py-2">
-                <div className="bg-amber-50/80 p-4 rounded-2xl border border-amber-200/80 space-y-2.5">
-                  <div className="flex justify-between items-center text-xs font-bold text-amber-950">
+                <div className="bg-amber-50/80 dark:bg-amber-500/15 p-4 rounded-2xl border border-amber-200/80 dark:border-amber-500/40 space-y-2.5">
+                  <div className="flex justify-between items-center text-xs font-bold text-amber-950 dark:text-amber-200">
                     <span>Assigned Server: {selectedTableActiveOrder.server_name || 'Server'}</span>
                     <span className="font-mono text-base font-black">
                       ${((selectedTableActiveOrder.total || 0) / 100).toFixed(2)}
@@ -1180,7 +1180,7 @@ export function TablesView() {
             ) : (
               /* Available Table - Seat Party Flow */
               <div className="space-y-4 py-2">
-                <div className="space-y-3 bg-[#f8f9fa] p-4 rounded-2xl border-2 border-[#e5e7eb]">
+                <div className="space-y-3 bg-muted/40 p-4 rounded-2xl border-2 border-border">
                   <div className="flex justify-between items-center text-xs">
                     <Label htmlFor="covers" className="text-foreground font-black uppercase tracking-wider">Party Size / Covers</Label>
                     <div className="flex items-center gap-3">
@@ -1235,7 +1235,7 @@ export function TablesView() {
 
             {/* Quick Status Override Options */}
             <div className="border-t border-border pt-4 space-y-2.5">
-              <Label className="block text-xs font-black uppercase tracking-wider text-[#6b7280]">
+              <Label className="block text-xs font-black uppercase tracking-wider text-muted-foreground">
                 Quick Table Status Override
               </Label>
               <div className="grid grid-cols-3 gap-2">
@@ -1243,7 +1243,7 @@ export function TablesView() {
                   type="button"
                   variant="outline"
                   onClick={() => handleUpdateStatus('available')}
-                  className="bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100 hover:text-emerald-800 h-11 gap-1.5"
+                  className="bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100 hover:text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40 dark:hover:bg-emerald-500/25 dark:hover:text-emerald-300 h-11 gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Available</span>
@@ -1252,7 +1252,7 @@ export function TablesView() {
                   type="button"
                   variant="outline"
                   onClick={() => handleUpdateStatus('reserved')}
-                  className="bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100 hover:text-indigo-800 h-11 gap-1.5"
+                  className="bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100 hover:text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/40 dark:hover:bg-indigo-500/25 dark:hover:text-indigo-300 h-11 gap-1.5"
                 >
                   <Bookmark className="w-4 h-4" />
                   <span>Reserved</span>
@@ -1261,7 +1261,7 @@ export function TablesView() {
                   type="button"
                   variant="outline"
                   onClick={() => handleUpdateStatus('dirty')}
-                  className="bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 hover:text-rose-800 h-11 gap-1.5"
+                  className="bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 hover:text-rose-800 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40 dark:hover:bg-rose-500/25 dark:hover:text-rose-300 h-11 gap-1.5"
                 >
                   <AlertCircle className="w-4 h-4" />
                   <span>Dirty</span>
@@ -1325,7 +1325,7 @@ export function TablesView() {
                         }}
                         className={`p-2.5 h-auto rounded-xl border text-xs font-bold text-left [&>span]:w-full [&>span]:justify-between [&>span]:items-center ${
                           isSelected
-                            ? 'bg-[#0f172a] text-white border-[#0f172a] shadow-xs hover:bg-[#0f172a] hover:text-white'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs hover:bg-amber-500 hover:text-slate-950'
                             : 'bg-card text-foreground border-border hover:bg-muted hover:text-foreground'
                         }`}
                       >
@@ -1533,7 +1533,7 @@ export function TablesView() {
             {/* Manager PIN Authorization Gate */}
             <div className="space-y-1.5">
               <Label className="text-xs font-black uppercase flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-rose-600" />
+                <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                 <span>Manager Authorization PIN *</span>
               </Label>
               <Input
@@ -1718,7 +1718,7 @@ export function TablesView() {
                   type="button"
                   variant="outline"
                   onClick={() => handleDeleteTable(editingTable.id)}
-                  className="gap-1.5 px-3 py-2 h-auto text-xs font-black text-rose-600 bg-rose-50 hover:bg-rose-100 hover:text-rose-600 border-rose-200"
+                  className="gap-1.5 px-3 py-2 h-auto text-xs font-black text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 hover:text-rose-600 dark:hover:text-rose-300 border-rose-200 dark:border-rose-500/40"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete Table</span>
@@ -1903,7 +1903,7 @@ export function TablesView() {
               <div className="space-y-1">
                 <div className="flex justify-between text-xs font-black">
                   <span>Room Width (Feet)</span>
-                  <span className="font-mono text-sky-600">{floorDimensions.width} ft ({floorDimensions.width}' × {floorDimensions.depth}')</span>
+                  <span className="font-mono text-sky-600 dark:text-sky-400">{floorDimensions.width} ft ({floorDimensions.width}' × {floorDimensions.depth}')</span>
                 </div>
                 <input
                   type="range"
@@ -1919,7 +1919,7 @@ export function TablesView() {
               <div className="space-y-1">
                 <div className="flex justify-between text-xs font-black">
                   <span>Room Depth (Feet)</span>
-                  <span className="font-mono text-sky-600">{floorDimensions.depth} ft</span>
+                  <span className="font-mono text-sky-600 dark:text-sky-400">{floorDimensions.depth} ft</span>
                 </div>
                 <input
                   type="range"

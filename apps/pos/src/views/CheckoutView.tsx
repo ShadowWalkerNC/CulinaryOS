@@ -509,48 +509,48 @@ export function CheckoutView() {
 
   if (paid) {
     return (
-      <div className="flex h-full bg-[#f8f9fa] p-6 gap-6 animate-fadeIn overflow-y-auto">
+      <div className="flex h-full bg-background p-6 gap-6 animate-fadeIn overflow-y-auto">
         {/* Left Side: Success Message & Options */}
-        <div className="flex-1 bg-white border border-[#e5e7eb] rounded-3xl p-8 text-center flex flex-col justify-between shadow-sm">
+        <div className="flex-1 bg-card border border-border rounded-3xl p-8 text-center flex flex-col justify-between shadow-sm">
           <div className="space-y-6">
             <div className="space-y-3">
               {paymentQueued ? (
                 <>
-                  <div className="w-16 h-16 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto border-2 border-amber-300">
+                  <div className="w-16 h-16 bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 rounded-full flex items-center justify-center mx-auto border-2 border-amber-300 dark:border-amber-500/40">
                     <Clock className="w-9 h-9" />
                   </div>
-                  <h2 className="text-xl font-black text-[#1f2937] uppercase tracking-wider">
+                  <h2 className="text-xl font-black text-foreground uppercase tracking-wider">
                     Payment Queued
                   </h2>
-                  <p className="text-xs text-amber-700 font-bold">
+                  <p className="text-xs text-amber-700 dark:text-amber-300 font-bold">
                     Recorded on this device. Server reconciliation is pending.
                   </p>
                 </>
               ) : (
                 <>
-                  <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border-2 border-emerald-200">
+                  <div className="w-16 h-16 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto border-2 border-emerald-200 dark:border-emerald-500/40">
                     <CheckCircle2 className="w-9 h-9" />
                   </div>
-                  <h2 className="text-xl font-black text-[#1f2937] uppercase tracking-wider">
+                  <h2 className="text-xl font-black text-foreground uppercase tracking-wider">
                     {selectedSeatFilter ? `Seat ${selectedSeatFilter} Paid` : 'Transaction Approved'}
                   </h2>
-                  <p className="text-xs text-[#6b7280] font-bold">Paid ${((seatReceipt?.paidCents ?? total) / 100).toFixed(2)} via {method.toUpperCase()}</p>
+                  <p className="text-xs text-muted-foreground font-bold">Paid ${((seatReceipt?.paidCents ?? total) / 100).toFixed(2)} via {method.toUpperCase()}</p>
                   {method === 'comp' && compAuthorizer && (
-                    <p className="text-xs text-amber-700 font-bold">Comp authorized by {compAuthorizer}</p>
+                    <p className="text-xs text-amber-700 dark:text-amber-300 font-bold">Comp authorized by {compAuthorizer}</p>
                   )}
                 </>
               )}
             </div>
 
             {paymentQueued && (
-              <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 max-w-md mx-auto text-left" role="status">
-                <p className="text-[10px] font-black uppercase tracking-wider text-amber-800">
+              <div className="bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-300 dark:border-amber-500/40 rounded-2xl p-4 max-w-md mx-auto text-left" role="status">
+                <p className="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
                   Queued offline payment
                 </p>
-                <p className="text-sm font-bold text-amber-900 mt-1">
+                <p className="text-sm font-bold text-amber-900 dark:text-amber-200 mt-1">
                   ${(total / 100).toFixed(2)} via {method.toUpperCase()} — pending reconciliation
                 </p>
-                <p className="text-[11px] text-amber-700 mt-1 leading-relaxed">
+                <p className="text-[11px] text-amber-700 dark:text-amber-300/90 mt-1 leading-relaxed">
                   {queuedDeltaCount} unsynced transaction{queuedDeltaCount === 1 ? '' : 's'} in the offline queue.
                   This is a local cash/comp record, not a card authorization.
                 </p>
@@ -558,45 +558,45 @@ export function CheckoutView() {
             )}
 
             {method === 'cash' && drawerFeedback && !drawerFeedback.kicked && (
-              <div role="status" data-testid="manual-drawer-fallback" className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 max-w-md mx-auto text-amber-900">
+              <div role="status" data-testid="manual-drawer-fallback" className="bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-300 dark:border-amber-500/40 rounded-2xl p-4 max-w-md mx-auto text-amber-900 dark:text-amber-200">
                 <p className="font-bold">Open the cash drawer manually.</p>
                 <p className="text-sm">{drawerFeedback.message}</p>
               </div>
             )}
 
             {method === 'cash' && cashAmount > 0 && (
-              <div className="bg-[#f8f9fa] p-4 rounded-2xl border border-[#e5e7eb] max-w-xs mx-auto">
-                <p className="text-[10px] text-[#6b7280] uppercase font-black tracking-wider">Change Due</p>
-                <p className="text-3xl font-black text-emerald-600 font-mono mt-1">${(changeDue / 100).toFixed(2)}</p>
+              <div className="bg-muted p-4 rounded-2xl border border-border max-w-xs mx-auto">
+                <p className="text-[10px] text-muted-foreground uppercase font-black tracking-wider">Change Due</p>
+                <p className="text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-1">${(changeDue / 100).toFixed(2)}</p>
               </div>
             )}
 
             {/* Receipt Options */}
-            <div className="space-y-3 text-left border-t border-[#e5e7eb] pt-6 max-w-md mx-auto">
-              <span className="text-[10px] text-[#6b7280] font-black tracking-wider uppercase block text-center">
+            <div className="space-y-3 text-left border-t border-border pt-6 max-w-md mx-auto">
+              <span className="text-[10px] text-muted-foreground font-black tracking-wider uppercase block text-center">
                 Select Receipt Output
               </span>
               {!receiptChoice ? (
                 <div className="grid grid-cols-3 gap-2.5">
                   <button
                     onClick={() => { setReceiptChoice('none'); setReceiptSent(true); }}
-                    className="bg-[#f3f4f6] text-[#1f2937] hover:bg-[#e5e7eb] rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-[#e5e7eb] flex flex-col items-center justify-center gap-1 shadow-xs"
+                    className="bg-muted text-foreground hover:bg-muted/70 rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-border flex flex-col items-center justify-center gap-1 shadow-xs min-h-[48px]"
                   >
-                    <X className="w-4 h-4 text-slate-500" />
+                    <X className="w-4 h-4 text-muted-foreground" />
                     <span>No Receipt</span>
                   </button>
                   <button
                     onClick={() => setReceiptChoice('email')}
-                    className="bg-[#f3f4f6] text-[#1f2937] hover:bg-[#e5e7eb] rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-[#e5e7eb] flex flex-col items-center justify-center gap-1 shadow-xs"
+                    className="bg-muted text-foreground hover:bg-muted/70 rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-border flex flex-col items-center justify-center gap-1 shadow-xs min-h-[48px]"
                   >
-                    <Mail className="w-4 h-4 text-blue-600" />
+                    <Mail className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                     <span>Email</span>
                   </button>
                   <button
                     onClick={() => setReceiptChoice('text')}
-                    className="bg-[#f3f4f6] text-[#1f2937] hover:bg-[#e5e7eb] rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-[#e5e7eb] flex flex-col items-center justify-center gap-1 shadow-xs"
+                    className="bg-muted text-foreground hover:bg-muted/70 rounded-xl py-3 text-xs font-black uppercase tracking-wider transition-all border border-border flex flex-col items-center justify-center gap-1 shadow-xs min-h-[48px]"
                   >
-                    <MessageSquare className="w-4 h-4 text-purple-600" />
+                    <MessageSquare className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                     <span>SMS/Text</span>
                   </button>
                 </div>
@@ -606,18 +606,18 @@ export function CheckoutView() {
                     value={contactInput}
                     onChange={(e) => setContactInput(e.target.value)}
                     placeholder={receiptChoice === 'email' ? 'customer@example.com' : '(555) 000-0000'}
-                    className="w-full bg-[#f8f9fa] border-2 border-[#cbd5e1] focus:border-[#0f172a] focus:bg-white outline-none rounded-xl p-3 text-xs text-[#1f2937] font-semibold"
+                    className="w-full bg-background border-2 border-input focus:border-ring focus:bg-card outline-none rounded-xl p-3 text-xs text-foreground font-semibold"
                   />
                   <div className="flex gap-2">
                     <button
                       onClick={() => setReceiptChoice(null)}
-                      className="bg-[#f3f4f6] text-[#6b7280] rounded-xl px-4 py-2.5 text-xs font-bold uppercase"
+                      className="bg-muted text-muted-foreground rounded-xl px-4 py-2.5 text-xs font-bold uppercase min-h-[48px]"
                     >
                       Back
                     </button>
                     <button
                       onClick={() => setReceiptSent(true)}
-                      className="flex-1 bg-[#0f172a] text-white rounded-xl py-2.5 text-xs font-black uppercase flex items-center justify-center gap-1.5 shadow-md"
+                      className="flex-1 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl py-2.5 text-xs font-black uppercase flex items-center justify-center gap-1.5 shadow-md min-h-[48px]"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>Send Receipt</span>
@@ -625,7 +625,7 @@ export function CheckoutView() {
                   </div>
                 </div>
               ) : (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs font-bold text-emerald-700 flex items-center justify-center gap-2 animate-fadeIn">
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/40 rounded-xl text-center text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-2 animate-fadeIn">
                   <Check className="w-4 h-4" />
                   <span>Receipt Dispatched Successfully</span>
                 </div>
@@ -636,14 +636,14 @@ export function CheckoutView() {
           <div className="flex gap-3 max-w-md mx-auto w-full mt-8">
             <button
               onClick={triggerPrint}
-              className="flex-1 bg-[#f3f4f6] hover:bg-[#e5e7eb] text-[#1f2937] font-bold py-3.5 rounded-xl text-xs uppercase tracking-wider transition-colors border border-[#e5e7eb] flex items-center justify-center gap-2 shadow-xs"
+              className="flex-1 bg-muted hover:bg-muted/70 text-foreground font-bold py-3.5 rounded-xl text-xs uppercase tracking-wider transition-colors border border-border flex items-center justify-center gap-2 shadow-xs min-h-[48px]"
             >
               <Printer className="w-4 h-4" />
               <span>Print Receipt</span>
             </button>
             <button
               onClick={handleCloseCheckout}
-              className="flex-1 bg-[#0f172a] hover:bg-[#1e293b] text-white font-black py-3.5 rounded-xl text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2 shadow-md active:scale-[0.99]"
+              className="flex-1 bg-primary hover:bg-primary/90 text-primary-foreground font-black py-3.5 rounded-xl text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2 shadow-md active:scale-[0.99] min-h-[48px]"
             >
               <Check className="w-4 h-4" />
               <span>Done</span>
@@ -652,13 +652,13 @@ export function CheckoutView() {
         </div>
 
         {/* Right Side: Virtual Thermal Receipt Roll */}
-        <div className="w-96 bg-white border border-[#e5e7eb] rounded-3xl p-6 shadow-sm flex flex-col items-center overflow-hidden h-full shrink-0">
+        <div className="w-96 bg-card border border-border rounded-3xl p-6 shadow-sm flex flex-col items-center overflow-hidden h-full shrink-0">
           <div className="w-full flex items-center justify-between mb-3">
-            <span className="text-[11px] text-[#6b7280] font-black tracking-wider uppercase flex items-center gap-1.5">
-              <Printer className="w-3.5 h-3.5 text-slate-700" />
+            <span className="text-[11px] text-muted-foreground font-black tracking-wider uppercase flex items-center gap-1.5">
+              <Printer className="w-3.5 h-3.5 text-muted-foreground" />
               <span>Receipt Tape Preview</span>
             </span>
-            <span className="text-[9px] font-black uppercase font-mono px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200">
+            <span className="text-[9px] font-black uppercase font-mono px-2 py-0.5 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 rounded-md border border-emerald-200 dark:border-emerald-500/40">
               {hardwarePrinter.getConnectionStatus().transport}
             </span>
           </div>
@@ -724,24 +724,24 @@ export function CheckoutView() {
   ];
 
   return (
-    <div className="flex h-full bg-[#f8f9fa] relative">
+    <div className="flex h-full bg-background relative">
       {/* Left panel: Bill details */}
-      <div className="flex-1 p-6 overflow-y-auto border-r border-[#e5e7eb] flex flex-col justify-between bg-white">
+      <div className="flex-1 p-6 overflow-y-auto border-r border-border flex flex-col justify-between bg-card">
         <div>
-          <div className="flex justify-between items-center mb-5 border-b border-[#e5e7eb] pb-3">
+          <div className="flex justify-between items-center mb-5 border-b border-border pb-3">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-black text-[#1f2937] uppercase tracking-wider">
+              <h2 className="text-sm font-black text-foreground uppercase tracking-wider">
                 {selectedSeatFilter ? `Seat ${selectedSeatFilter} Summary` : 'Ticket Summary'}
               </h2>
               {selectedSeatFilter != null && (
-                <button onClick={() => setSelectedSeatFilter(null)} className="text-[10px] font-black text-[#0f172a] uppercase underline">
+                <button onClick={() => setSelectedSeatFilter(null)} className="text-[10px] font-black text-foreground uppercase underline min-h-[48px]">
                   Show All Seats
                 </button>
               )}
             </div>
             <button
               onClick={() => setShowSplitModal(true)}
-              className="bg-[#f3f4f6] hover:bg-[#e5e7eb] text-[#0f172a] border border-[#e5e7eb] px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-colors shadow-xs flex items-center gap-1.5"
+              className="bg-muted hover:bg-muted/70 text-foreground border border-border px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-colors shadow-xs flex items-center gap-1.5 min-h-[48px]"
             >
               <Split className="w-3.5 h-3.5" />
               <span>Split Check Wizard</span>
@@ -750,41 +750,41 @@ export function CheckoutView() {
 
           <div className="space-y-3">
             {filteredItems.map((item: any) => (
-              <div key={item.id} className="flex justify-between items-start text-xs border-b border-[#f3f4f6] pb-2.5">
+              <div key={item.id} className="flex justify-between items-start text-xs border-b border-border/60 pb-2.5">
                 <div>
-                  <p className="text-[#1f2937] font-bold">
-                    {item.quantity}x {item.name} <span className="text-[9px] font-extrabold text-[#6b7280] bg-[#f3f4f6] px-1.5 py-0.5 rounded ml-1">S{item.seat_number ?? 1}</span>
+                  <p className="text-foreground font-bold">
+                    {item.quantity}x {item.name} <span className="text-[9px] font-extrabold text-muted-foreground bg-muted px-1.5 py-0.5 rounded ml-1">S{item.seat_number ?? 1}</span>
                   </p>
-                  {item.modifiers?.map((m: any) => <p key={m.id} className="text-[#6b7280] text-[10px] ml-3">— {m.name}</p>)}
+                  {item.modifiers?.map((m: any) => <p key={m.id} className="text-muted-foreground text-[10px] ml-3">— {m.name}</p>)}
                 </div>
-                <span className="font-mono text-[#1f2937] font-bold">${(item.line_total / 100).toFixed(2)}</span>
+                <span className="font-mono text-foreground font-bold">${(item.line_total / 100).toFixed(2)}</span>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="bg-[#f8f9fa] border border-[#e5e7eb] rounded-2xl p-5 mt-6 space-y-2 text-xs shadow-xs">
-          <div className="flex justify-between text-[#6b7280]"><span>Subtotal</span><span className="font-mono">${(subtotal/100).toFixed(2)}</span></div>
+        <div className="bg-muted border border-border rounded-2xl p-5 mt-6 space-y-2 text-xs shadow-xs">
+          <div className="flex justify-between text-muted-foreground"><span>Subtotal</span><span className="font-mono">${(subtotal/100).toFixed(2)}</span></div>
           {discountAmount > 0 && (
             <div className="flex justify-between text-red-500 font-semibold"><span>Discount</span><span className="font-mono">-${(discountAmount/100).toFixed(2)}</span></div>
           )}
-          <div className="flex justify-between text-[#6b7280]"><span>Tax (10%)</span><span className="font-mono">${(tax/100).toFixed(2)}</span></div>
+          <div className="flex justify-between text-muted-foreground"><span>Tax (10%)</span><span className="font-mono">${(tax/100).toFixed(2)}</span></div>
           {tipAmount > 0 && (
-            <div className="flex justify-between text-[#6b7280]"><span>Tip Amount</span><span className="font-mono">${(tipAmount/100).toFixed(2)}</span></div>
+            <div className="flex justify-between text-muted-foreground"><span>Tip Amount</span><span className="font-mono">${(tipAmount/100).toFixed(2)}</span></div>
           )}
 
           {pricingConfig?.mode !== 'standard' && (
-            <div className="pt-2 border-t border-dashed border-slate-200 space-y-1.5 font-bold">
-              <div className="flex justify-between text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+            <div className="pt-2 border-t border-dashed border-border space-y-1.5 font-bold">
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/40">
                 <span className="flex items-center gap-1.5">
-                  <Banknote className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                  <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   Cash Tender Price
                 </span>
                 <span className="font-mono">${(dualPricing.cashAmountCents / 100).toFixed(2)}</span>
               </div>
-              <div className="flex justify-between text-slate-700 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200">
+              <div className="flex justify-between text-muted-foreground bg-card px-2.5 py-1.5 rounded-lg border border-border">
                 <span className="flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-slate-600" aria-hidden="true" />
+                  <CreditCard className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
                   Card Tender Price ({pricingConfig?.programFeePercent ?? 3.8}%)
                 </span>
                 <span className="font-mono">${(dualPricing.cardAmountCents / 100).toFixed(2)}</span>
@@ -793,7 +793,7 @@ export function CheckoutView() {
           )}
 
           {selectedServerSeat && (
-            <div className="flex justify-between items-center text-xs bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 font-bold text-[#0f172a]">
+            <div className="flex justify-between items-center text-xs bg-card border border-border rounded-lg px-2.5 py-1.5 font-bold text-foreground">
               <span>
                 Server Seat #{selectedServerSeat.seat} ({selectedSeatPaid ? 'PAID' : 'DUE'})
               </span>
@@ -802,24 +802,24 @@ export function CheckoutView() {
           )}
 
           {seatSplitProgress && seatSplitProgress.paidSeats.length > 0 && (
-            <div className="flex justify-between items-center text-xs text-emerald-700 font-bold">
+            <div className="flex justify-between items-center text-xs text-emerald-700 dark:text-emerald-300 font-bold">
               <span>Remaining Check Balance</span>
               <span className="font-mono">${(seatSplitProgress.remainingCents / 100).toFixed(2)}</span>
             </div>
           )}
 
-          <div className="flex justify-between text-[#1f2937] font-black text-sm border-t border-[#e5e7eb] pt-2.5 uppercase">
-            <span>Tender Total ({method.toUpperCase()})</span><span className="font-mono text-[#0f172a] text-base">${(total/100).toFixed(2)}</span>
+          <div className="flex justify-between text-foreground font-black text-sm border-t border-border pt-2.5 uppercase">
+            <span>Tender Total ({method.toUpperCase()})</span><span className="font-mono text-foreground text-base">${(total/100).toFixed(2)}</span>
           </div>
         </div>
       </div>
 
       {/* Right panel: Payment Dashboard */}
-      <div className="w-[480px] p-6 overflow-y-auto space-y-6 bg-white border-l border-[#e5e7eb] flex flex-col justify-between shrink-0 h-full shadow-lg">
+      <div className="w-[480px] p-6 overflow-y-auto space-y-6 bg-card border-l border-border flex flex-col justify-between shrink-0 h-full shadow-lg">
         <div className="space-y-6">
           {/* Tender Type Selection */}
           <div className="space-y-3">
-            <span className="text-xs font-black text-[#1f2937] tracking-wider uppercase block">
+            <span className="text-xs font-black text-foreground tracking-wider uppercase block">
               1. Select Payment Method
             </span>
             <div className="grid grid-cols-2 gap-2.5">
@@ -831,17 +831,17 @@ export function CheckoutView() {
                     key={pm.id}
                     type="button"
                     onClick={() => setMethod(pm.id as any)}
-                    className={`p-3.5 rounded-2xl text-left border-2 transition-all flex flex-col justify-between h-20 ${
+                    className={`p-3.5 rounded-2xl text-left border-2 transition-all flex flex-col justify-between h-20 min-h-[48px] ${
                       isSelected
-                        ? 'border-[#0f172a] bg-[#0f172a] text-white shadow-md scale-[1.02]'
-                        : 'border-[#e5e7eb] bg-[#f8f9fa] text-[#1f2937] hover:border-[#9ca3af] hover:bg-white'
+                        ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-md scale-[1.02]'
+                        : 'border-border bg-muted/60 text-foreground hover:border-ring hover:bg-muted'
                     } ${pm.id === 'comp' ? 'col-span-2' : ''}`}
                   >
                     <div className="flex items-center gap-2">
-                      <IconComponent className={`w-4 h-4 ${isSelected ? 'text-white' : 'text-slate-700'}`} />
+                      <IconComponent className={`w-4 h-4 ${isSelected ? 'text-slate-950' : 'text-muted-foreground'}`} />
                       <span className="font-black text-xs uppercase tracking-wide truncate">{pm.name}</span>
                     </div>
-                    <span className={`text-[10px] font-bold truncate ${isSelected ? 'text-gray-300' : 'text-[#6b7280]'}`}>
+                    <span className={`text-[10px] font-bold truncate ${isSelected ? 'text-slate-800' : 'text-muted-foreground'}`}>
                       {pm.desc}
                     </span>
                   </button>
@@ -852,15 +852,15 @@ export function CheckoutView() {
 
           {/* Tap to Pay NFC Card / Phone Flow */}
           {method === 'tap' && (
-            <div className="space-y-3 animate-fadeIn bg-gradient-to-b from-blue-50/50 to-white p-5 rounded-2xl border-2 border-blue-200 text-center shadow-xs">
-              <div className="w-14 h-14 bg-blue-100 text-blue-700 rounded-full flex items-center justify-center mx-auto animate-pulse">
+            <div className="space-y-3 animate-fadeIn bg-gradient-to-b from-blue-50/50 dark:from-blue-500/10 to-card p-5 rounded-2xl border-2 border-blue-200 dark:border-blue-500/40 text-center shadow-xs">
+              <div className="w-14 h-14 bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 rounded-full flex items-center justify-center mx-auto animate-pulse">
                 <Smartphone className="w-7 h-7" />
               </div>
               <div>
-                <h4 className="text-sm font-black text-[#1f2937] uppercase tracking-wider">Contactless / Tap to Pay</h4>
-                <p className="text-xs text-[#6b7280] mt-1">Hold Apple Pay, Google Pay, or contactless chip card near the terminal.</p>
+                <h4 className="text-sm font-black text-foreground uppercase tracking-wider">Contactless / Tap to Pay</h4>
+                <p className="text-xs text-muted-foreground mt-1">Hold Apple Pay, Google Pay, or contactless chip card near the terminal.</p>
               </div>
-              <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-700 bg-emerald-50 py-2 px-4 rounded-xl border border-emerald-200">
+              <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 py-2 px-4 rounded-xl border border-emerald-200 dark:border-emerald-500/40">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
                 NFC Contactless Sensor Active
               </div>
@@ -869,15 +869,16 @@ export function CheckoutView() {
 
           {/* Scan to Pay QR Code Flow */}
           {method === 'scan' && (
-            <div className="space-y-3 animate-fadeIn bg-gradient-to-b from-[#f8f9fa] to-white p-5 rounded-2xl border-2 border-[#e5e7eb] text-center shadow-xs">
+            <div className="space-y-3 animate-fadeIn bg-gradient-to-b from-muted/60 to-card p-5 rounded-2xl border-2 border-border text-center shadow-xs">
+              {/* QR placeholder stays on paper white in both themes for contrast; the icon is decorative with no payment payload, so scan fidelity is unverified. */}
               <div className="bg-white p-3.5 border border-[#e5e7eb] rounded-2xl inline-block shadow-inner">
                 <QrCode className="w-32 h-32 text-[#0f172a]" />
               </div>
               <div>
-                <h4 className="text-sm font-black text-[#1f2937] uppercase tracking-wider">Scan to Pay QR</h4>
-                <p className="text-xs text-[#6b7280] mt-1">Guest scans QR code using phone camera, Apple Pay, or Cash App.</p>
+                <h4 className="text-sm font-black text-foreground uppercase tracking-wider">Scan to Pay QR</h4>
+                <p className="text-xs text-muted-foreground mt-1">Guest scans QR code using phone camera, Apple Pay, or Cash App.</p>
               </div>
-              <p className="text-xs font-mono font-bold text-[#0f172a] bg-[#f3f4f6] py-1.5 px-3 rounded-lg border border-[#e5e7eb]">
+              <p className="text-xs font-mono font-bold text-foreground bg-muted py-1.5 px-3 rounded-lg border border-border">
                 pay.culinaryos.com/o/{order.id.slice(-6)}
               </p>
             </div>
@@ -885,7 +886,7 @@ export function CheckoutView() {
 
           {/* Preset Tips Selection */}
           <div className="space-y-2.5">
-            <span className="text-xs font-black text-[#1f2937] tracking-wider uppercase block">
+            <span className="text-xs font-black text-foreground tracking-wider uppercase block">
               2. Add Gratuity / Tip
             </span>
             <div className="grid grid-cols-5 gap-2">
@@ -897,14 +898,14 @@ export function CheckoutView() {
                     key={pct}
                     type="button"
                     onClick={() => setTipPercent(pct)}
-                    className={`min-h-[48px] py-3 px-1.5 rounded-xl font-bold transition-all border-2 flex flex-col items-center justify-center gap-0.5 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 ${
+                    className={`min-h-[48px] py-3 px-1.5 rounded-xl font-bold transition-all border-2 flex flex-col items-center justify-center gap-0.5 active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
                       isSelected
-                        ? 'bg-[#0f172a] border-[#0f172a] text-white shadow-md'
-                        : 'bg-[#f8f9fa] border-[#e5e7eb] text-[#4b5563] hover:border-[#9ca3af] hover:bg-white'
+                        ? 'bg-amber-500 border-amber-500 text-slate-950 shadow-md'
+                        : 'bg-muted/60 border-border text-muted-foreground hover:border-ring hover:bg-muted'
                     }`}
                   >
                     <span className="text-xs font-black">{pct === 0 ? 'No Tip' : `${pct}%`}</span>
-                    <span className={`text-[10px] font-mono ${isSelected ? 'text-gray-300' : 'text-[#6b7280]'}`}>
+                    <span className={`text-[10px] font-mono ${isSelected ? 'text-slate-800' : 'text-muted-foreground'}`}>
                       ${(tipCents / 100).toFixed(2)}
                     </span>
                   </button>
@@ -916,10 +917,10 @@ export function CheckoutView() {
                   setTipPercent('custom');
                   setCustomTipModalOpen(true);
                 }}
-                className={`min-h-[48px] py-3 px-1.5 rounded-xl font-bold transition-all border-2 flex flex-col items-center justify-center active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 ${
+                className={`min-h-[48px] py-3 px-1.5 rounded-xl font-bold transition-all border-2 flex flex-col items-center justify-center active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
                   tipPercent === 'custom'
-                    ? 'bg-[#0f172a] border-[#0f172a] text-white shadow-md'
-                    : 'bg-[#f8f9fa] border-[#e5e7eb] text-[#4b5563] hover:border-[#9ca3af] hover:bg-white'
+                    ? 'bg-amber-500 border-amber-500 text-slate-950 shadow-md'
+                    : 'bg-muted/60 border-border text-muted-foreground hover:border-ring hover:bg-muted'
                 }`}
               >
                 <span className="text-xs font-black">Custom</span>
@@ -933,10 +934,10 @@ export function CheckoutView() {
                 <button
                   type="button"
                   onClick={() => setCustomTipModalOpen(true)}
-                  className="flex-1 min-h-[48px] bg-[#f8f9fa] hover:bg-white border-2 border-[#cbd5e1] hover:border-[#0f172a] rounded-xl p-3 text-xs text-[#1f2937] font-mono font-bold shadow-inner flex items-center justify-between text-left cursor-pointer transition-colors active:scale-[0.98]"
+                  className="flex-1 min-h-[48px] bg-muted/60 hover:bg-muted border-2 border-input hover:border-ring rounded-xl p-3 text-xs text-foreground font-mono font-bold shadow-inner flex items-center justify-between text-left cursor-pointer transition-colors active:scale-[0.98]"
                 >
-                  <span className="text-[#6b7280] font-sans font-semibold">Custom Tip Keypad:</span>
-                  <span className="text-sm font-black font-mono text-[#0f172a]">
+                  <span className="text-muted-foreground font-sans font-semibold">Custom Tip Keypad:</span>
+                  <span className="text-sm font-black font-mono text-foreground">
                     ${parseFloat(customTip || '0').toFixed(2)}
                   </span>
                 </button>
@@ -946,8 +947,8 @@ export function CheckoutView() {
 
           {/* Cash calculator helper */}
           {method === 'cash' && (
-            <div className="space-y-3 animate-fadeIn bg-[#f8f9fa] p-4 rounded-2xl border-2 border-[#e5e7eb]">
-              <span className="text-xs font-black text-[#1f2937] tracking-wider uppercase block border-b border-[#e5e7eb] pb-2">
+            <div className="space-y-3 animate-fadeIn bg-amber-50/60 dark:bg-amber-500/10 p-4 rounded-2xl border-2 border-amber-200 dark:border-amber-500/30">
+              <span className="text-xs font-black text-foreground tracking-wider uppercase block border-b border-amber-200 dark:border-amber-500/30 pb-2">
                 Fast Cash Tender Hotkeys
               </span>
               <div className="grid grid-cols-4 gap-2 pt-1">
@@ -958,7 +959,7 @@ export function CheckoutView() {
                       key={idx}
                       type="button"
                       onClick={() => setCashTendered(val.toString())}
-                      className="min-h-[48px] bg-white border-2 border-[#e5e7eb] hover:border-[#0f172a] hover:bg-[#0f172a] hover:text-white text-[#1f2937] font-black py-2.5 px-3 rounded-xl text-xs transition-all shadow-xs active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2"
+                      className="min-h-[48px] bg-card border-2 border-border hover:border-amber-500 hover:bg-amber-500 hover:text-slate-950 text-foreground font-black py-2.5 px-3 rounded-xl text-xs transition-all shadow-xs active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     >
                       {idx === 0 ? 'Exact' : `$${val}`}
                     </button>
@@ -970,12 +971,12 @@ export function CheckoutView() {
                 value={cashTendered}
                 onChange={(e) => setCashTendered(e.target.value)}
                 placeholder="Or input custom cash amount ($)"
-                className="w-full bg-white border-2 border-[#cbd5e1] focus:border-[#0f172a] outline-none rounded-xl p-3 text-xs text-[#1f2937] font-mono font-bold shadow-inner"
+                className="w-full bg-card border-2 border-input focus:border-ring outline-none rounded-xl p-3 text-xs text-foreground font-mono font-bold shadow-inner"
               />
               {cashAmount > 0 && (
-                <div className="flex justify-between items-center bg-emerald-50 p-4 rounded-xl border-2 border-emerald-300">
-                  <span className="text-xs font-black uppercase text-emerald-950">Change to Return:</span>
-                  <span className="text-3xl font-black font-mono text-emerald-700">
+                <div className="flex justify-between items-center bg-emerald-50 dark:bg-emerald-500/15 p-4 rounded-xl border-2 border-emerald-300 dark:border-emerald-500/40">
+                  <span className="text-xs font-black uppercase text-emerald-950 dark:text-emerald-200">Change to Return:</span>
+                  <span className="text-3xl font-black font-mono text-emerald-700 dark:text-emerald-300">
                     ${(changeDue / 100).toFixed(2)}
                   </span>
                 </div>
@@ -985,7 +986,7 @@ export function CheckoutView() {
         </div>
 
         {seatReceipt && !paid && (
-          <div role="status" className="w-full bg-emerald-50 border-2 border-emerald-300 text-emerald-900 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-1">
+          <div role="status" className="w-full bg-emerald-50 dark:bg-emerald-500/15 border-2 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-1">
             <p className="font-black uppercase tracking-wider">
               Seat {seatReceipt.seat} Cash Paid • ${(seatReceipt.paidCents / 100).toFixed(2)}
             </p>
@@ -994,7 +995,7 @@ export function CheckoutView() {
               {seatReceipt.changeCents ? ` • Change due: $${(seatReceipt.changeCents / 100).toFixed(2)}` : ''}
             </p>
             {drawerFeedback && !drawerFeedback.kicked && (
-              <p data-testid="manual-drawer-fallback" className="text-amber-800">
+              <p data-testid="manual-drawer-fallback" className="text-amber-800 dark:text-amber-300">
                 Open the cash drawer manually: {drawerFeedback.message}
               </p>
             )}
@@ -1002,7 +1003,7 @@ export function CheckoutView() {
         )}
 
         {splitCancelDone && (
-          <div role="status" className="w-full bg-amber-50 border-2 border-amber-300 text-amber-900 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-2">
+          <div role="status" className="w-full bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-2">
             <p className="font-black uppercase tracking-wider">
               Partial Split Cancelled • Refunded ${(splitCancelDone.refundedCents / 100).toFixed(2)}
             </p>
@@ -1010,7 +1011,7 @@ export function CheckoutView() {
             <button
               type="button"
               onClick={handleCloseCheckout}
-              className="min-h-[48px] px-4 rounded-xl bg-[#0f172a] text-white font-black uppercase tracking-wider"
+              className="min-h-[48px] px-4 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 font-black uppercase tracking-wider"
             >
               Return to Tables
             </button>
@@ -1018,9 +1019,9 @@ export function CheckoutView() {
         )}
 
         {paymentError && (
-          <div role="alert" className="w-full bg-red-50 border-2 border-red-200 text-red-800 text-xs font-bold px-4 py-3 rounded-2xl mt-6 flex items-center justify-between gap-3">
+          <div role="alert" className="w-full bg-red-50 dark:bg-red-500/15 border-2 border-red-200 dark:border-red-500/40 text-red-800 dark:text-red-300 text-xs font-bold px-4 py-3 rounded-2xl mt-6 flex items-center justify-between gap-3">
             <span>{paymentError}</span>
-            <button type="button" onClick={() => setPaymentError(null)} aria-label="Dismiss payment error" className="min-w-[44px] min-h-[44px] -my-2 -mr-2 px-3 rounded-xl hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 font-black">×</button>
+            <button type="button" onClick={() => setPaymentError(null)} aria-label="Dismiss payment error" className="min-w-[44px] min-h-[44px] -my-2 -mr-2 px-3 rounded-xl hover:bg-red-100 dark:hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 font-black">×</button>
           </div>
         )}
         {/* Charge and Submit */}
@@ -1029,7 +1030,7 @@ export function CheckoutView() {
             type="button"
             disabled={processing}
             onClick={() => void settleSelectedSeatCash()}
-            className="w-full min-h-[48px] bg-[#0f172a] hover:bg-slate-800 text-white font-black py-3.5 px-4 rounded-2xl text-sm uppercase tracking-wider transition-all shadow-lg active:scale-[0.97] disabled:opacity-50 mt-4 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2"
+            className="w-full min-h-[48px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black py-3.5 px-4 rounded-2xl text-sm uppercase tracking-wider transition-all shadow-lg active:scale-[0.97] disabled:opacity-50 mt-4 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
             <Banknote className="w-5 h-5" />
             <span>Pay Seat {selectedSeatFilter} Cash • ${(selectedServerSeat.totalCents / 100).toFixed(2)}</span>
@@ -1044,13 +1045,13 @@ export function CheckoutView() {
               setSplitCancelError(null);
               setShowSplitCancelModal(true);
             }}
-            className="w-full min-h-[48px] bg-amber-50 hover:bg-amber-100 text-amber-900 border-2 border-amber-300 font-black py-3 px-4 rounded-2xl text-xs uppercase tracking-wider transition-all active:scale-[0.97] disabled:opacity-50 mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2"
+            className="w-full min-h-[48px] bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-900 dark:text-amber-200 border-2 border-amber-300 dark:border-amber-500/40 font-black py-3 px-4 rounded-2xl text-xs uppercase tracking-wider transition-all active:scale-[0.97] disabled:opacity-50 mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2"
           >
             Cancel Partial Split (Manager PIN)
           </button>
         )}
         {isSeatPreview && (
-          <p className="mt-6 text-sm text-[#4b5563]">
+          <p className="mt-6 text-sm text-muted-foreground">
             Seat totals are for reference. Choose Show All Seats to pay the full check.
           </p>
         )}
@@ -1059,7 +1060,7 @@ export function CheckoutView() {
           onClick={startPaymentFlow}
           disabled={processing || isSeatPreview}
           aria-busy={processing ? true : undefined}
-          className="relative w-full min-h-[56px] bg-emerald-600 hover:bg-emerald-700 text-white font-black py-4.5 rounded-2xl text-base uppercase tracking-wider transition-all shadow-xl active:scale-[0.98] disabled:opacity-50 mt-6 mb-[env(safe-area-inset-bottom)] flex items-center justify-center gap-2.5 border-2 border-emerald-500 sticky bottom-4 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+          className="relative w-full min-h-[56px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black py-4.5 rounded-2xl text-base uppercase tracking-wider transition-all shadow-xl active:scale-[0.98] disabled:opacity-50 mt-6 mb-[env(safe-area-inset-bottom)] flex items-center justify-center gap-2.5 border-2 border-amber-400 sticky bottom-4 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           <span className={processing ? 'invisible' : 'inline-flex items-center justify-center gap-2.5'}>
             <Check className="w-6 h-6" />
@@ -1104,22 +1105,22 @@ export function CheckoutView() {
       {/* Split Checks Wizard Modal */}
       {showSplitModal && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-6">
-            <div className="border-b border-[#e5e7eb] pb-3">
-              <span className="text-[10px] text-[#0f172a] font-black tracking-wider uppercase block">Checkout Wizard</span>
-              <h3 className="text-base font-black text-[#1f2937] uppercase mt-0.5">Split Check Options</h3>
-              <p className="text-xs text-[#6b7280] mt-1">Preview even splits or individual seat totals.</p>
+          <div className="bg-card border border-border rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-6">
+            <div className="border-b border-border pb-3">
+              <span className="text-[10px] text-foreground font-black tracking-wider uppercase block">Checkout Wizard</span>
+              <h3 className="text-base font-black text-foreground uppercase mt-0.5">Split Check Options</h3>
+              <p className="text-xs text-muted-foreground mt-1">Preview even splits or individual seat totals.</p>
             </div>
 
             <div className="space-y-4">
               {/* Split Evenly */}
               <div className="space-y-2">
-                <span className="text-[10px] font-black text-[#1f2937] uppercase block">Split Evenly</span>
+                <span className="text-[10px] font-black text-foreground uppercase block">Split Evenly</span>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   {[2, 3, 4].map(num => (
-                    <div key={num} className="bg-[#f8f9fa] border border-[#e5e7eb] p-3 rounded-xl">
-                      <span className="text-[10px] text-[#6b7280] font-bold block">{num}-Way Split</span>
-                      <span className="font-mono text-xs font-black text-[#0f172a] mt-1 block">
+                    <div key={num} className="bg-muted/60 border border-border p-3 rounded-xl">
+                      <span className="text-[10px] text-muted-foreground font-bold block">{num}-Way Split</span>
+                      <span className="font-mono text-xs font-black text-foreground mt-1 block">
                         ${((total / num) / 100).toFixed(2)} / ea
                       </span>
                     </div>
@@ -1128,8 +1129,8 @@ export function CheckoutView() {
               </div>
 
               {/* Split By Seat */}
-              <div className="space-y-2 border-t border-[#e5e7eb] pt-4">
-                <span className="text-[10px] font-black text-[#1f2937] uppercase block">Preview By Seat</span>
+              <div className="space-y-2 border-t border-border pt-4">
+                <span className="text-[10px] font-black text-foreground uppercase block">Preview By Seat</span>
                 <div className="space-y-2">
                   {Object.entries(seatTotals).map(([seatNumStr, seatSubtotal]) => {
                     const seatNum = parseInt(seatNumStr, 10);
@@ -1139,16 +1140,16 @@ export function CheckoutView() {
                       <button key={seatNum}
                         type="button"
                         onClick={() => { setSelectedSeatFilter(seatNum); setShowSplitModal(false); }}
-                        className="w-full min-h-[48px] bg-white border border-[#e5e7eb] hover:border-[#0f172a] p-3 rounded-xl flex justify-between items-center text-xs transition-colors">
-                        <span className="font-black text-[#1f2937] flex items-center gap-2">
+                        className="w-full min-h-[48px] bg-card border border-border hover:border-ring p-3 rounded-xl flex justify-between items-center text-xs transition-colors">
+                        <span className="font-black text-foreground flex items-center gap-2">
                           <span>Seat {seatNum} Check</span>
                           {serverAlloc && (
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${isSeatPaid ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${isSeatPaid ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'}`}>
                               {isSeatPaid ? 'PAID' : 'DUE'}
                             </span>
                           )}
                         </span>
-                        <span className="font-mono font-bold text-[#0f172a]">
+                        <span className="font-mono font-bold text-foreground">
                           ${((serverAlloc?.totalCents ?? seatSubtotal) / 100).toFixed(2)} {serverAlloc ? 'total' : 'subtotal'} →
                         </span>
                       </button>
@@ -1158,9 +1159,9 @@ export function CheckoutView() {
               </div>
             </div>
 
-            <div className="flex gap-2 border-t border-[#e5e7eb] pt-4">
+            <div className="flex gap-2 border-t border-border pt-4">
               <button onClick={() => { setSelectedSeatFilter(null); setShowSplitModal(false); }}
-                className="w-full bg-[#f3f4f6] text-[#1f2937] rounded-xl py-3 text-xs font-black uppercase">
+                className="w-full bg-muted text-foreground rounded-xl py-3 text-xs font-black uppercase min-h-[48px]">
                 Reset to Full Check
               </button>
             </div>
@@ -1171,24 +1172,24 @@ export function CheckoutView() {
       {/* Manager PIN gate for Comp tender */}
       {showCompPinModal && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-5">
-            <div className="border-b border-[#e5e7eb] pb-3">
-              <span className="text-[10px] text-amber-700 font-black tracking-wider uppercase block">Manager Authorization Required</span>
-              <h3 className="text-base font-black text-[#1f2937] uppercase mt-0.5">Authorize Comp</h3>
-              <p className="text-xs text-[#6b7280] mt-1">
+          <div className="bg-card border border-border rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-5">
+            <div className="border-b border-border pb-3">
+              <span className="text-[10px] text-amber-700 dark:text-amber-400 font-black tracking-wider uppercase block">Manager Authorization Required</span>
+              <h3 className="text-base font-black text-foreground uppercase mt-0.5">Authorize Comp</h3>
+              <p className="text-xs text-muted-foreground mt-1">
                 Comping ${(total / 100).toFixed(2)} writes off the check. A verified manager PIN is required.
               </p>
             </div>
 
             {compPinError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700 flex items-center gap-2" role="alert">
+              <div className="p-3 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 rounded-xl text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2" role="alert">
                 <X className="w-4 h-4 shrink-0" />
                 <span>{compPinError}</span>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+              <label className="text-[10px] font-black text-muted-foreground uppercase tracking-wider block">
                 Manager Authorization PIN
               </label>
               <input
@@ -1205,7 +1206,7 @@ export function CheckoutView() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleConfirmCompPin();
                 }}
-                className="w-full min-h-[48px] bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold outline-none"
+                className="w-full min-h-[48px] bg-background border-2 border-input focus:border-ring rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold text-foreground outline-none"
               />
             </div>
 
@@ -1213,14 +1214,14 @@ export function CheckoutView() {
               <button
                 type="button"
                 onClick={() => setShowCompPinModal(false)}
-                className="w-full min-h-[48px] bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155] font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors"
+                className="w-full min-h-[48px] bg-muted hover:bg-muted/70 text-muted-foreground font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleConfirmCompPin}
-                className="w-full min-h-[48px] bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md"
+                className="w-full min-h-[48px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md"
               >
                 Authorize Comp
               </button>
@@ -1232,23 +1233,23 @@ export function CheckoutView() {
       {/* Manager PIN gate for Partial Seat Split Cancellation */}
       {showSplitCancelModal && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4">
-            <div className="border-b border-[#e5e7eb] pb-3">
-              <span className="text-[10px] text-amber-700 font-black tracking-wider uppercase block">Manager Authorization Required</span>
-              <h3 className="text-base font-black text-[#1f2937] uppercase mt-0.5">Cancel Partial Split</h3>
-              <p className="text-xs text-[#6b7280] mt-1">
+          <div className="bg-card border border-border rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4">
+            <div className="border-b border-border pb-3">
+              <span className="text-[10px] text-amber-700 dark:text-amber-400 font-black tracking-wider uppercase block">Manager Authorization Required</span>
+              <h3 className="text-base font-black text-foreground uppercase mt-0.5">Cancel Partial Split</h3>
+              <p className="text-xs text-muted-foreground mt-1">
                 Reverses settled seat cash in the drawer and voids this check so end-of-day shift close can complete.
               </p>
             </div>
 
             {splitCancelError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700" role="alert">
+              <div className="p-3 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 rounded-xl text-xs font-bold text-red-700 dark:text-red-300" role="alert">
                 {splitCancelError}
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+              <label className="text-[10px] font-black text-muted-foreground uppercase tracking-wider block">
                 Cancellation Reason
               </label>
               <input
@@ -1256,12 +1257,12 @@ export function CheckoutView() {
                 maxLength={500}
                 value={splitCancelReason}
                 onChange={(e) => setSplitCancelReason(e.target.value)}
-                className="w-full min-h-[48px] bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl px-3 py-2 text-xs font-bold outline-none"
+                className="w-full min-h-[48px] bg-background border-2 border-input focus:border-ring rounded-xl px-3 py-2 text-xs font-bold text-foreground outline-none"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+              <label className="text-[10px] font-black text-muted-foreground uppercase tracking-wider block">
                 Manager Authorization PIN
               </label>
               <input
@@ -1278,7 +1279,7 @@ export function CheckoutView() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleConfirmSplitCancel();
                 }}
-                className="w-full min-h-[48px] bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold outline-none"
+                className="w-full min-h-[48px] bg-background border-2 border-input focus:border-ring rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold text-foreground outline-none"
               />
             </div>
 
@@ -1286,7 +1287,7 @@ export function CheckoutView() {
               <button
                 type="button"
                 onClick={() => setShowSplitCancelModal(false)}
-                className="w-full min-h-[48px] bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155] font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors"
+                className="w-full min-h-[48px] bg-muted hover:bg-muted/70 text-muted-foreground font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors"
               >
                 Keep Split
               </button>
@@ -1294,7 +1295,7 @@ export function CheckoutView() {
                 type="button"
                 disabled={processing}
                 onClick={() => void handleConfirmSplitCancel()}
-                className="w-full min-h-[48px] bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md disabled:opacity-50"
+                className="w-full min-h-[48px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md disabled:opacity-50"
               >
                 Confirm Cancel
               </button>
@@ -1306,58 +1307,58 @@ export function CheckoutView() {
       {/* Stripe Terminal Simulator Modal Overlay */}
       {stripeSimState !== 'idle' && (
         <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-6 text-center">
+          <div className="bg-card border border-border rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-6 text-center">
             <div className="space-y-2">
-              <span className="text-[9px] text-[#0f172a] font-black tracking-wider uppercase block">Stripe Terminal Simulator</span>
+              <span className="text-[9px] text-foreground font-black tracking-wider uppercase block">Stripe Terminal Simulator</span>
               {stripeSimState === 'waiting' && (
                 <>
-                  <h3 className="text-base font-black text-[#1f2937] uppercase">Tap, Insert, or Swipe</h3>
-                  <p className="text-xs text-[#6b7280] px-4 leading-relaxed">Please present customer card to the terminal reader.</p>
-                  <div className="w-12 h-12 border-4 border-t-transparent border-[#0f172a] rounded-full animate-spin mx-auto mt-4" />
+                  <h3 className="text-base font-black text-foreground uppercase">Tap, Insert, or Swipe</h3>
+                  <p className="text-xs text-muted-foreground px-4 leading-relaxed">Please present customer card to the terminal reader.</p>
+                  <div className="w-12 h-12 border-4 border-t-transparent border-foreground rounded-full animate-spin mx-auto mt-4" />
                 </>
               )}
               {stripeSimState === 'authorizing' && (
                 <>
-                  <h3 className="text-base font-black text-[#1f2937] uppercase">Authorizing Charge</h3>
-                  <p className="text-xs text-[#6b7280]">Connecting to Stripe processing networks...</p>
+                  <h3 className="text-base font-black text-foreground uppercase">Authorizing Charge</h3>
+                  <p className="text-xs text-muted-foreground">Connecting to Stripe processing networks...</p>
                   <div className="w-12 h-12 border-4 border-t-transparent border-[#22c55e] rounded-full animate-spin mx-auto mt-4" />
                 </>
               )}
               {stripeSimState === 'declined' && (
                 <>
-                  <h3 className="text-base font-black text-red-600 uppercase">Card Declined</h3>
-                  <p className="text-xs text-[#6b7280] px-4 leading-relaxed">The bank returned a decline code. Try another tender method.</p>
+                  <h3 className="text-base font-black text-red-600 dark:text-red-400 uppercase">Card Declined</h3>
+                  <p className="text-xs text-muted-foreground px-4 leading-relaxed">The bank returned a decline code. Try another tender method.</p>
                 </>
               )}
               {stripeSimState === 'timeout' && (
                 <>
-                  <h3 className="text-base font-black text-yellow-600 uppercase">Reader Timeout</h3>
-                  <p className="text-xs text-[#6b7280] px-4 leading-relaxed">No card was presented in time. Try triggering checkout again.</p>
+                  <h3 className="text-base font-black text-amber-700 dark:text-amber-400 uppercase">Reader Timeout</h3>
+                  <p className="text-xs text-muted-foreground px-4 leading-relaxed">No card was presented in time. Try triggering checkout again.</p>
                 </>
               )}
             </div>
 
             {/* Simulating control buttons */}
-            <div className="space-y-2 pt-4 border-t border-[#e5e7eb]">
+            <div className="space-y-2 pt-4 border-t border-border">
               {stripeSimState === 'waiting' && (
                 <div className="grid grid-cols-2 gap-2">
                   <button onClick={() => { setStripeSimState('authorizing'); setTimeout(finalizePayment, 1500); }}
-                    className="bg-[#22c55e] hover:bg-[#16a34a] text-white text-[10px] font-black rounded-lg py-2.5 uppercase transition-colors">
+                    className="bg-[#22c55e] hover:bg-[#16a34a] text-white text-[10px] font-black rounded-lg py-2.5 uppercase transition-colors min-h-[48px]">
                     Simulate Success
                   </button>
                   <button onClick={() => setStripeSimState('declined')}
-                    className="bg-red-50 hover:bg-red-100 text-red-600 text-[10px] font-bold rounded-lg py-2.5 uppercase transition-colors">
+                    className="bg-red-50 dark:bg-red-500/15 hover:bg-red-100 dark:hover:bg-red-500/25 text-red-600 dark:text-red-300 text-[10px] font-bold rounded-lg py-2.5 uppercase transition-colors min-h-[48px]">
                     Simulate Decline
                   </button>
                   <button onClick={() => setStripeSimState('timeout')}
-                    className="col-span-2 bg-[#f3f4f6] hover:bg-[#e5e7eb] text-[#6b7280] text-[10px] font-bold rounded-lg py-2.5 uppercase transition-colors">
+                    className="col-span-2 bg-muted hover:bg-muted/70 text-muted-foreground text-[10px] font-bold rounded-lg py-2.5 uppercase transition-colors min-h-[48px]">
                     Simulate Timeout
                   </button>
                 </div>
               )}
               {['declined', 'timeout'].includes(stripeSimState) && (
                 <button onClick={() => setStripeSimState('idle')}
-                  className="w-full bg-[#f3f4f6] hover:bg-[#e5e7eb] text-[#1f2937] text-xs font-black rounded-lg py-2.5 uppercase transition-colors">
+                  className="w-full bg-muted hover:bg-muted/70 text-foreground text-xs font-black rounded-lg py-2.5 uppercase transition-colors min-h-[48px]">
                   Cancel Checkout
                 </button>
               )}

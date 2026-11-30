@@ -172,7 +172,7 @@ export function DashboardView() {
   }
 
   return (
-    <div className="flex h-full bg-[#f8f9fa] p-6 gap-6 animate-fadeIn relative">
+    <div className="flex h-full bg-background p-6 gap-6 animate-fadeIn relative">
       {/* Top Floating Toast Notification */}
       {toast && (
         <div className="fixed top-5 right-6 z-50 animate-slideIn flex items-start gap-3 bg-slate-900 text-white p-4 rounded-2xl shadow-2xl border border-slate-700 max-w-md">
@@ -203,53 +203,53 @@ export function DashboardView() {
       )}
 
       {/* Left Sidebar: Session Info & Multi-Drawer Management */}
-      <div className="w-80 bg-white border border-[#e5e7eb] rounded-2xl p-5 flex flex-col justify-between shadow-sm shrink-0">
+      <div className="w-80 bg-card border border-border rounded-2xl p-5 flex flex-col justify-between shadow-sm shrink-0">
         <div className="space-y-4">
           {/* Employee & Day Status Banner */}
-          <div className="border-b border-[#e5e7eb] pb-4">
+          <div className="border-b border-border pb-4">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-[#6b7280] font-black uppercase tracking-wider block">Staff & Station</span>
+              <span className="text-[10px] text-muted-foreground font-black uppercase tracking-wider block">Staff & Station</span>
               <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                dayStatus === 'open' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                dayStatus === 'open' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40' : 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40'
               }`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${dayStatus === 'open' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
                 <span>Day {dayStatus}</span>
               </span>
             </div>
-            <h2 className="text-base font-black text-[#1f2937] mt-1">{employee?.name}</h2>
-            <div className="flex items-center justify-between text-xs text-[#0f172a] font-bold mt-0.5">
+            <h2 className="text-base font-black text-foreground mt-1">{employee?.name}</h2>
+            <div className="flex items-center justify-between text-xs text-foreground font-bold mt-0.5">
               <span>{employee?.role}</span>
-              <span className="font-mono text-slate-500 text-[11px] font-semibold">{employee?.clockedInAt}</span>
+              <span className="font-mono text-muted-foreground text-[11px] font-semibold">{employee?.clockedInAt}</span>
             </div>
           </div>
 
           {/* Active Drawer Selector Box */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+          <div className="bg-muted border border-border rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-slate-500 font-black uppercase tracking-wider flex items-center gap-1">
-                <Layers className="w-3 h-3 text-slate-600" />
+              <span className="text-[10px] text-muted-foreground font-black uppercase tracking-wider flex items-center gap-1">
+                <Layers className="w-3 h-3 text-muted-foreground" />
                 <span>Active Cash Drawer</span>
               </span>
               <Button
                 variant="ghost"
                 onClick={() => setShowDrawerList(!showDrawerList)}
-                className="text-[10px] font-black uppercase text-blue-600 hover:text-blue-800 hover:bg-transparent h-auto px-1 py-0.5 gap-0.5"
+                className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 hover:bg-transparent h-auto px-1 py-0.5 gap-0.5"
               >
                 <span>Switch</span>
                 <ChevronDown className="w-3 h-3" />
               </Button>
             </div>
             <div>
-              <div className="text-xs font-black text-slate-900 truncate">{activeDrawer.name}</div>
-              <div className="flex justify-between items-center text-[11px] text-slate-500 mt-0.5">
+              <div className="text-xs font-black text-foreground truncate">{activeDrawer.name}</div>
+              <div className="flex justify-between items-center text-[11px] text-muted-foreground mt-0.5">
                 <span>Expected Total</span>
-                <span className="font-mono font-bold text-slate-900">${expectedTotal.toFixed(2)}</span>
+                <span className="font-mono font-bold text-foreground">${expectedTotal.toFixed(2)}</span>
               </div>
             </div>
 
             {/* Quick Drawer Switch Dropdown */}
             {showDrawerList && (
-              <div className="pt-2 border-t border-slate-200 space-y-1.5">
+              <div className="pt-2 border-t border-border space-y-1.5">
                 {drawers.map((dr) => (
                   <Button
                     variant="ghost"
@@ -260,13 +260,13 @@ export function DashboardView() {
                     }}
                     className={`w-full h-auto text-left p-2 rounded-lg text-xs justify-start gap-2 [&>span]:w-full [&>span]:justify-between ${
                       dr.id === activeDrawerId
-                        ? 'bg-slate-900 text-white hover:bg-slate-900 hover:text-white font-bold'
-                        : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-200'
+                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-500 hover:text-slate-950 font-bold'
+                        : 'bg-card hover:bg-muted text-foreground border border-border'
                     }`}
                   >
                     <div>
                       <div className="font-bold">{dr.name}</div>
-                      <div className={`text-[10px] ${dr.id === activeDrawerId ? 'text-slate-300' : 'text-slate-500'}`}>
+                      <div className={`text-[10px] ${dr.id === activeDrawerId ? 'text-slate-800' : 'text-muted-foreground'}`}>
                         {dr.status.toUpperCase()} • Float ${(dr.openingFloatCents / 100).toFixed(2)}
                       </div>
                     </div>
@@ -290,31 +290,31 @@ export function DashboardView() {
             const myTipsCents = paidOrders.reduce((sum: number, o: any) => sum + (o.tip || 0), 0);
 
             return (
-              <div className="bg-slate-50 border-2 border-slate-300 rounded-xl p-3.5 space-y-2 shadow-xs">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-700 flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-slate-900" />
+              <div className="bg-muted border-2 border-border rounded-xl p-3.5 space-y-2 shadow-xs">
+                <div className="flex items-center justify-between border-b border-border pb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-foreground flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-amber-500" />
                     <span>My Shift Hub</span>
                   </span>
-                  <span className="text-[9px] font-mono font-bold bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded">
+                  <span className="text-[9px] font-mono font-bold bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded">
                     {employee?.name ?? 'Staff'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-0.5">
-                  <div className="bg-white border border-slate-200 p-2 rounded-lg">
-                    <span className="text-[9px] font-black text-slate-500 uppercase block">Open Tables</span>
-                    <span className="text-sm font-black text-slate-900">{openServerOrders.length} <span className="text-[10px] text-slate-500 font-normal">({myOpenCovers} covers)</span></span>
+                  <div className="bg-card border border-border p-2 rounded-lg">
+                    <span className="text-[9px] font-black text-muted-foreground uppercase block">Open Tables</span>
+                    <span className="text-sm font-black text-foreground">{openServerOrders.length} <span className="text-[10px] text-muted-foreground font-normal">({myOpenCovers} covers)</span></span>
                   </div>
-                  <div className="bg-white border border-slate-200 p-2 rounded-lg">
-                    <span className="text-[9px] font-black text-slate-500 uppercase block">Shift Sales</span>
-                    <span className="text-sm font-black font-mono text-slate-900">${(mySalesCents / 100).toFixed(2)}</span>
+                  <div className="bg-card border border-border p-2 rounded-lg">
+                    <span className="text-[9px] font-black text-muted-foreground uppercase block">Shift Sales</span>
+                    <span className="text-sm font-black font-mono text-foreground">${(mySalesCents / 100).toFixed(2)}</span>
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 p-2 rounded-lg flex justify-between items-center">
-                  <span className="text-[10px] font-black text-slate-600 uppercase">My Shift Tips</span>
-                  <span className="text-sm font-black font-mono text-emerald-700">${(myTipsCents / 100).toFixed(2)}</span>
+                <div className="bg-card border border-border p-2 rounded-lg flex justify-between items-center">
+                  <span className="text-[10px] font-black text-muted-foreground uppercase">My Shift Tips</span>
+                  <span className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">${(myTipsCents / 100).toFixed(2)}</span>
                 </div>
               </div>
             );
@@ -322,7 +322,7 @@ export function DashboardView() {
         </div>
 
         {/* Action Controls: Declare Drawer + Manager Day Controls */}
-        <div className="space-y-2 pt-4 border-t border-[#e5e7eb]">
+        <div className="space-y-2 pt-4 border-t border-border">
           <Button
             variant="secondary"
             onClick={handleOpenDeclareModal}
@@ -337,8 +337,8 @@ export function DashboardView() {
             onClick={() => setShowDayModal(true)}
             className={`w-full uppercase gap-1.5 ${
               dayStatus === 'open'
-                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 hover:text-amber-800 border-amber-300'
-                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 hover:text-emerald-800 border-emerald-300'
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 hover:text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 dark:hover:text-amber-300 dark:border-amber-500/40'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 hover:text-emerald-800 border-emerald-300 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:hover:text-emerald-300 dark:border-emerald-500/40'
             }`}
           >
             <Store className="w-3.5 h-3.5" />
@@ -348,7 +348,7 @@ export function DashboardView() {
           <Button
             variant="outline"
             onClick={() => setEmployee(null)}
-            className="w-full uppercase bg-red-50 hover:bg-red-100 text-red-600 hover:text-red-600 border-red-200"
+            className="w-full uppercase bg-red-50 hover:bg-red-100 text-red-600 hover:text-red-600 border-red-200 dark:bg-red-500/15 dark:hover:bg-red-500/25 dark:text-red-300 dark:hover:text-red-300 dark:border-red-500/40"
           >
             <Lock className="w-3.5 h-3.5" />
             <span>Lock Screen</span>
@@ -361,20 +361,20 @@ export function DashboardView() {
         <div className="grid grid-cols-2 gap-5 flex-1">
           {/* Quick Order */}
             <Button variant="ghost" onClick={startQuickOrder}
-              className="bg-white hover:bg-white hover:border-orange-500/60 border-2 border-slate-200/90 rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-white via-white to-orange-50/20 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
+              className="bg-card hover:bg-card hover:border-orange-500/60 border-2 border-border rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-card via-card to-orange-500/10 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black text-orange-600 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
+                  <span className="text-[11px] font-black text-orange-600 dark:text-orange-300 bg-orange-50 dark:bg-orange-500/15 border border-orange-200 dark:border-orange-500/40 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
                     Quick Service
                   </span>
-                  <span className="material-symbols-outlined text-slate-400 group-hover:text-orange-500 transition-colors">
+                  <span className="material-symbols-outlined text-muted-foreground group-hover:text-orange-500 transition-colors">
                     bolt
                   </span>
                 </div>
-                <h3 className="text-xl font-black text-slate-900 group-hover:text-orange-600 transition-colors">Quick Order</h3>
-                <p className="text-xs text-slate-500 font-medium leading-relaxed">Start an instant counter ticket or takeaway check without dining table assignments.</p>
+                <h3 className="text-xl font-black text-foreground group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">Quick Order</h3>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed">Start an instant counter ticket or takeaway check without dining table assignments.</p>
               </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-black text-slate-900 uppercase tracking-wider group-hover:text-orange-600">
+              <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider group-hover:text-orange-600 dark:group-hover:text-orange-400">
                 <span>Start Counter Ticket</span>
                 <span className="font-mono">→</span>
               </div>
@@ -382,20 +382,20 @@ export function DashboardView() {
 
             {/* Table Service */}
             <Button variant="ghost" onClick={() => setView('tables')}
-              className="bg-white hover:bg-white hover:border-blue-500/60 border-2 border-slate-200/90 rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-white via-white to-blue-50/20 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
+              className="bg-card hover:bg-card hover:border-blue-500/60 border-2 border-border rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-card via-card to-blue-500/10 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black text-blue-600 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
+                  <span className="text-[11px] font-black text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/40 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
                     FOH Dining Floor
                   </span>
-                  <span className="material-symbols-outlined text-slate-400 group-hover:text-blue-500 transition-colors">
+                  <span className="material-symbols-outlined text-muted-foreground group-hover:text-blue-500 transition-colors">
                     table_restaurant
                   </span>
                 </div>
-                <h3 className="text-xl font-black text-slate-900 group-hover:text-blue-600 transition-colors">Table Service</h3>
-                <p className="text-xs text-slate-500 font-medium leading-relaxed">Manage restaurant dining tables, active covers, multi-seat coursing, and real-time floor status.</p>
+                <h3 className="text-xl font-black text-foreground group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">Table Service</h3>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed">Manage restaurant dining tables, active covers, multi-seat coursing, and real-time floor status.</p>
               </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-black text-slate-900 uppercase tracking-wider group-hover:text-blue-600">
+              <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider group-hover:text-blue-600 dark:group-hover:text-blue-400">
                 <span>Open 2D/3D Floor Map</span>
                 <span className="font-mono">→</span>
               </div>
@@ -403,20 +403,20 @@ export function DashboardView() {
 
             {/* Bar Tabs */}
             <Button variant="ghost" onClick={() => setView('tabs')}
-              className="bg-white hover:bg-white hover:border-purple-500/60 border-2 border-slate-200/90 rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-white via-white to-purple-50/20 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
+              className="bg-card hover:bg-card hover:border-purple-500/60 border-2 border-border rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-card via-card to-purple-500/10 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black text-purple-600 bg-purple-50 border border-purple-200 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
+                  <span className="text-[11px] font-black text-purple-600 dark:text-purple-300 bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-500/40 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
                     Pub & Lounge
                   </span>
-                  <span className="material-symbols-outlined text-slate-400 group-hover:text-purple-500 transition-colors">
+                  <span className="material-symbols-outlined text-muted-foreground group-hover:text-purple-500 transition-colors">
                     local_bar
                   </span>
                 </div>
-                <h3 className="text-xl font-black text-slate-900 group-hover:text-purple-600 transition-colors">Bar Tabs</h3>
-                <p className="text-xs text-slate-500 font-medium leading-relaxed">List active bar cards, pre-authorize checkout limits, and manage open guest tabs.</p>
+                <h3 className="text-xl font-black text-foreground group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">Bar Tabs</h3>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed">List active bar cards, pre-authorize checkout limits, and manage open guest tabs.</p>
               </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-black text-slate-900 uppercase tracking-wider group-hover:text-purple-600">
+              <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider group-hover:text-purple-600 dark:group-hover:text-purple-400">
                 <span>Manage Bar Tabs</span>
                 <span className="font-mono">→</span>
               </div>
@@ -424,20 +424,20 @@ export function DashboardView() {
 
             {/* Recall Checks */}
             <Button variant="ghost" onClick={() => setView('recall')}
-              className="bg-white hover:bg-white hover:border-slate-500/60 border-2 border-slate-200/90 rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-white via-white to-slate-50/30 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
+              className="bg-card hover:bg-card hover:border-muted-foreground/60 border-2 border-border rounded-2xl p-6 h-auto text-left shadow-md hover:shadow-xl active:scale-[0.98] group bg-gradient-to-br from-card via-card to-muted/60 [&>span]:w-full [&>span]:flex-col [&>span]:items-stretch [&>span]:justify-between">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-md uppercase tracking-wider">
+                  <span className="text-[11px] font-black text-muted-foreground bg-muted border border-border px-2.5 py-0.5 rounded-md uppercase tracking-wider">
                     Audit History
                   </span>
-                  <span className="material-symbols-outlined text-slate-400 group-hover:text-slate-600 transition-colors">
+                  <span className="material-symbols-outlined text-muted-foreground group-hover:text-foreground transition-colors">
                     history
                   </span>
                 </div>
-                <h3 className="text-xl font-black text-slate-900 group-hover:text-slate-700 transition-colors">Recall Checks</h3>
-                <p className="text-xs text-slate-500 font-medium leading-relaxed">Retrieve previously closed checks, handle partial refunds, or reprint thermal guest receipts.</p>
+                <h3 className="text-xl font-black text-foreground transition-colors">Recall Checks</h3>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed">Retrieve previously closed checks, handle partial refunds, or reprint thermal guest receipts.</p>
               </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-black text-slate-900 uppercase tracking-wider group-hover:text-slate-700">
+              <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider">
                 <span>Search Shift History</span>
                 <span className="font-mono">→</span>
               </div>
@@ -447,13 +447,13 @@ export function DashboardView() {
           {/* Bottom Setup & Reports Bar */}
           <div className="mt-5 flex gap-4">
             <Button variant="outline" onClick={() => setView('settings')}
-              className="flex-1 py-3.5 h-auto text-xs font-black uppercase tracking-wider text-slate-800 hover:text-slate-800 hover:bg-slate-50 hover:border-slate-900">
-              <span className="material-symbols-outlined text-[18px] text-slate-600">settings</span>
+              className="flex-1 py-3.5 h-auto text-xs font-black uppercase tracking-wider text-foreground hover:text-foreground hover:bg-muted hover:border-ring">
+              <span className="material-symbols-outlined text-[18px] text-muted-foreground">settings</span>
               <span>Device Setup (Stripe / Thermal Printers)</span>
             </Button>
             <Button variant="outline" onClick={() => setView('reports')}
-              className="flex-1 py-3.5 h-auto text-xs font-black uppercase tracking-wider text-slate-800 hover:text-slate-800 hover:bg-slate-50 hover:border-slate-900">
-              <span className="material-symbols-outlined text-[18px] text-slate-600">bar_chart</span>
+              className="flex-1 py-3.5 h-auto text-xs font-black uppercase tracking-wider text-foreground hover:text-foreground hover:bg-muted hover:border-ring">
+              <span className="material-symbols-outlined text-[18px] text-muted-foreground">bar_chart</span>
               <span>Business Reports & Shift PM Mix</span>
             </Button>
         </div>
@@ -462,18 +462,18 @@ export function DashboardView() {
       {/* Cash Drawer Declaration Modal Overlay */}
       {showDeclare && (
         <div className="absolute inset-0 bg-[#00000060] backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border-2 border-slate-200 rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-3.5">
+          <div className="bg-card border-2 border-border rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between border-b border-border pb-3.5">
               <div>
-                <span className="text-[10px] text-orange-600 font-black tracking-wider uppercase block">Auditing & Double-Entry GL</span>
-                <h3 className="text-lg font-black text-slate-900 mt-0.5 uppercase">Declare Cash Drawer</h3>
-                <p className="text-xs text-slate-500 font-medium mt-0.5">Physical bill count for <strong className="text-slate-800">{activeDrawer.name}</strong></p>
+                <span className="text-[10px] text-amber-700 dark:text-amber-400 font-black tracking-wider uppercase block">Auditing & Double-Entry GL</span>
+                <h3 className="text-lg font-black text-foreground mt-0.5 uppercase">Declare Cash Drawer</h3>
+                <p className="text-xs text-muted-foreground font-medium mt-0.5">Physical bill count for <strong className="text-foreground">{activeDrawer.name}</strong></p>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => setShowDeclare(false)}
-                className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 h-9 w-9"
+                className="text-muted-foreground hover:text-foreground hover:bg-muted h-9 w-9"
                 aria-label="Close declare drawer modal"
               >
                 <X className="w-5 h-5" />
@@ -481,11 +481,11 @@ export function DashboardView() {
             </div>
 
             {/* Bill Inputs list with auto-select on click and zero placeholder */}
-            <div className="space-y-3 bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
+            <div className="space-y-3 bg-muted border border-border rounded-2xl p-4">
               <div className="flex justify-between items-center text-xs">
                 <div>
-                  <span className="font-extrabold text-slate-800 block">$1.00 Singles</span>
-                  <span className="text-[10px] text-slate-400">Total: ${(num1 * 1).toFixed(2)}</span>
+                  <span className="font-extrabold text-foreground block">$1.00 Singles</span>
+                  <span className="text-[10px] text-muted-foreground">Total: ${(num1 * 1).toFixed(2)}</span>
                 </div>
                 <input
                   type="number"
@@ -494,14 +494,14 @@ export function DashboardView() {
                   value={bills1}
                   onFocus={(e) => e.target.select()}
                   onChange={(e) => setBills1(e.target.value.replace(/^0+(?=\d)/, ''))}
-                  className="w-24 bg-white border-2 border-slate-200 focus:border-slate-900 rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-slate-900 outline-hidden transition shadow-2xs"
+                  className="w-24 bg-card border-2 border-input focus:border-ring rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-foreground outline-none transition shadow-2xs"
                 />
               </div>
 
               <div className="flex justify-between items-center text-xs">
                 <div>
-                  <span className="font-extrabold text-slate-800 block">$5.00 Fives</span>
-                  <span className="text-[10px] text-slate-400">Total: ${(num5 * 5).toFixed(2)}</span>
+                  <span className="font-extrabold text-foreground block">$5.00 Fives</span>
+                  <span className="text-[10px] text-muted-foreground">Total: ${(num5 * 5).toFixed(2)}</span>
                 </div>
                 <input
                   type="number"
@@ -510,14 +510,14 @@ export function DashboardView() {
                   value={bills5}
                   onFocus={(e) => e.target.select()}
                   onChange={(e) => setBills5(e.target.value.replace(/^0+(?=\d)/, ''))}
-                  className="w-24 bg-white border-2 border-slate-200 focus:border-slate-900 rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-slate-900 outline-hidden transition shadow-2xs"
+                  className="w-24 bg-card border-2 border-input focus:border-ring rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-foreground outline-none transition shadow-2xs"
                 />
               </div>
 
               <div className="flex justify-between items-center text-xs">
                 <div>
-                  <span className="font-extrabold text-slate-800 block">$10.00 Tens</span>
-                  <span className="text-[10px] text-slate-400">Total: ${(num10 * 10).toFixed(2)}</span>
+                  <span className="font-extrabold text-foreground block">$10.00 Tens</span>
+                  <span className="text-[10px] text-muted-foreground">Total: ${(num10 * 10).toFixed(2)}</span>
                 </div>
                 <input
                   type="number"
@@ -526,14 +526,14 @@ export function DashboardView() {
                   value={bills10}
                   onFocus={(e) => e.target.select()}
                   onChange={(e) => setBills10(e.target.value.replace(/^0+(?=\d)/, ''))}
-                  className="w-24 bg-white border-2 border-slate-200 focus:border-slate-900 rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-slate-900 outline-hidden transition shadow-2xs"
+                  className="w-24 bg-card border-2 border-input focus:border-ring rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-foreground outline-none transition shadow-2xs"
                 />
               </div>
 
               <div className="flex justify-between items-center text-xs">
                 <div>
-                  <span className="font-extrabold text-slate-800 block">$20.00 Twenties</span>
-                  <span className="text-[10px] text-slate-400">Total: ${(num20 * 20).toFixed(2)}</span>
+                  <span className="font-extrabold text-foreground block">$20.00 Twenties</span>
+                  <span className="text-[10px] text-muted-foreground">Total: ${(num20 * 20).toFixed(2)}</span>
                 </div>
                 <input
                   type="number"
@@ -542,30 +542,30 @@ export function DashboardView() {
                   value={bills20}
                   onFocus={(e) => e.target.select()}
                   onChange={(e) => setBills20(e.target.value.replace(/^0+(?=\d)/, ''))}
-                  className="w-24 bg-white border-2 border-slate-200 focus:border-slate-900 rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-slate-900 outline-hidden transition shadow-2xs"
+                  className="w-24 bg-card border-2 border-input focus:border-ring rounded-xl py-2 px-3 text-center font-mono font-black text-sm text-foreground outline-none transition shadow-2xs"
                 />
               </div>
             </div>
 
             {/* Reconciliation summary */}
-            <div className="space-y-2 text-xs bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
-              <div className="flex justify-between text-slate-500">
+            <div className="space-y-2 text-xs bg-card border border-border rounded-2xl p-4 shadow-2xs">
+              <div className="flex justify-between text-muted-foreground">
                 <span>Declared Cash Total</span>
-                <span className="font-mono text-slate-900 font-extrabold text-sm">${declaredTotal.toFixed(2)}</span>
+                <span className="font-mono text-foreground font-extrabold text-sm">${declaredTotal.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between text-slate-500">
+              <div className="flex justify-between text-muted-foreground">
                 <span>Expected Drawer Total</span>
-                <span className="font-mono text-slate-700 font-semibold text-sm">${expectedTotal.toFixed(2)}</span>
+                <span className="font-mono text-muted-foreground font-semibold text-sm">${expectedTotal.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between border-t border-slate-200 pt-2 items-center">
-                <span className="font-black text-slate-900 uppercase">Audit Variance</span>
+              <div className="flex justify-between border-t border-border pt-2 items-center">
+                <span className="font-black text-foreground uppercase">Audit Variance</span>
                 <span
                   className={`font-mono font-extrabold text-sm px-2.5 py-0.5 rounded-md border ${
                     discrepancy === 0
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40'
                       : discrepancy > 0
-                      ? 'bg-blue-50 text-blue-700 border-blue-200'
-                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/40'
+                      : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40'
                   }`}
                 >
                   {discrepancy === 0 ? 'Balanced ($0.00)' : `${discrepancy > 0 ? 'OVER' : 'SHORT'} $${Math.abs(discrepancy).toFixed(2)}`}
@@ -587,20 +587,20 @@ export function DashboardView() {
       {/* Manager Open / Close Day Modal */}
       {showDayModal && (
         <div className="absolute inset-0 bg-[#00000060] backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
-          <div className="bg-white border-2 border-slate-200 rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-3.5">
+          <div className="bg-card border-2 border-border rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between border-b border-border pb-3.5">
               <div>
-                <span className="text-[10px] text-slate-500 font-black tracking-wider uppercase block">Manager Shift Administration</span>
-                <h3 className="text-lg font-black text-slate-900 mt-0.5 uppercase">
+                <span className="text-[10px] text-muted-foreground font-black tracking-wider uppercase block">Manager Shift Administration</span>
+                <h3 className="text-lg font-black text-foreground mt-0.5 uppercase">
                   {dayStatus === 'open' ? 'Close Business Day' : 'Open Business Day'}
                 </h3>
-                <p className="text-xs text-slate-500 font-medium mt-0.5">Control daily register opening floats and station locking.</p>
+                <p className="text-xs text-muted-foreground font-medium mt-0.5">Control daily register opening floats and station locking.</p>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => setShowDayModal(false)}
-                className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 h-9 w-9"
+                className="text-muted-foreground hover:text-foreground hover:bg-muted h-9 w-9"
                 aria-label="Close day modal"
               >
                 <X className="w-5 h-5" />
@@ -609,39 +609,39 @@ export function DashboardView() {
 
             {dayStatus === 'open' ? (
               <div className="space-y-4">
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 space-y-1.5">
+                <div className="bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/40 rounded-2xl p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
                   <div className="font-black flex items-center gap-1.5 uppercase">
-                    <AlertCircle className="w-4 h-4 text-amber-600" />
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                     <span>Confirm End of Day Closeout</span>
                   </div>
-                  <p className="text-amber-800 leading-relaxed font-medium">
+                  <p className="text-amber-800 dark:text-amber-200/90 leading-relaxed font-medium">
                     Closing the day will lock all station drawers, verify outstanding checks, and flag open shift balances for nightly deposit reconciliation.
                   </p>
                 </div>
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
-                  <div className="flex justify-between font-bold text-slate-700">
+                <div className="bg-muted border border-border rounded-xl p-3 text-xs space-y-1">
+                  <div className="flex justify-between font-bold text-muted-foreground">
                     <span>Authorized Manager</span>
-                    <span className="text-slate-950">{employee?.name}</span>
+                    <span className="text-foreground">{employee?.name}</span>
                   </div>
-                  <div className="flex justify-between font-bold text-slate-700">
+                  <div className="flex justify-between font-bold text-muted-foreground">
                     <span>Active Stations</span>
-                    <span className="text-slate-950">{drawers.length} Terminals</span>
+                    <span className="text-foreground">{drawers.length} Terminals</span>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-900 space-y-1.5">
+                <div className="bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/40 rounded-2xl p-4 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5">
                   <div className="font-black flex items-center gap-1.5 uppercase">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     <span>Initialize Opening Shift Floats</span>
                   </div>
-                  <p className="text-emerald-800 leading-relaxed font-medium">
+                  <p className="text-emerald-800 dark:text-emerald-200/90 leading-relaxed font-medium">
                     Opening the business day configures starting cash floats across all configured POS drawers and unlocks order intake.
                   </p>
                 </div>
                 <div className="space-y-2">
-                  <label className="text-xs font-black uppercase text-slate-700 block">Starting Float per Drawer ($)</label>
+                  <label className="text-xs font-black uppercase text-foreground block">Starting Float per Drawer ($)</label>
                   <input
                     type="number"
                     step="5.00"
@@ -649,7 +649,7 @@ export function DashboardView() {
                     value={dayFloatInput}
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => setDayFloatInput(e.target.value)}
-                    className="w-full bg-slate-50 border-2 border-slate-200 focus:border-slate-900 rounded-xl py-2.5 px-3 font-mono font-black text-base text-slate-900 outline-hidden transition"
+                    className="w-full bg-muted border-2 border-input focus:border-ring rounded-xl py-2.5 px-3 font-mono font-black text-base text-foreground outline-none transition"
                   />
                 </div>
               </div>

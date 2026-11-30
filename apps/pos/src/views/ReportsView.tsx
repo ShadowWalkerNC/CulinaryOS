@@ -393,7 +393,7 @@ export function ReportsView() {
                       step="0.01"
                       value={openingFloatDollars}
                       onChange={(e) => setOpeningFloatDollars(e.target.value)}
-                      className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-lg p-2 font-mono font-bold mt-0.5"
+                      className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-lg p-2 font-mono font-bold mt-0.5 text-slate-900"
                     />
                   </div>
                   <div>
@@ -404,7 +404,7 @@ export function ReportsView() {
                       placeholder={`e.g. ${(expectedDrawerCents / 100).toFixed(2)}`}
                       value={countedCashDollars}
                       onChange={(e) => setCountedCashDollars(e.target.value)}
-                      className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-lg p-2 font-mono font-bold mt-0.5"
+                      className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-lg p-2 font-mono font-bold mt-0.5 text-slate-900"
                     />
                   </div>
                 </div>
@@ -729,7 +729,7 @@ export function ReportsView() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleCloseShift();
                   }}
-                  className="w-full bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold"
+                  className="w-full bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold text-slate-900"
                 />
               </div>
 
@@ -739,7 +739,7 @@ export function ReportsView() {
                   placeholder="Closeout notes..."
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-xl p-2 text-xs font-medium"
+                  className="w-full bg-[#f8fafc] border border-[#cbd5e1] rounded-xl p-2 text-xs font-medium text-slate-900"
                 />
               </div>
             </div>

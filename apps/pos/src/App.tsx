@@ -27,7 +27,7 @@ import {
 } from '@culinaryos/ui';
 
 export function App() {
-  const { view, setView, activeOrderId, setActiveOrder, employee, setEmployee } = usePOSStore();
+  const { view, setView, activeOrderId, setActiveOrder, employee, setEmployee, theme, setThemeOverride } = usePOSStore();
 
   const { data: currentOrder } = useOrder(activeOrderId);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
@@ -38,6 +38,13 @@ export function App() {
   useEffect(() => {
     setMobileCartOpen(false);
   }, [view]);
+
+  // Amber OS role-adaptive theme (Track 2 PR 2A): the store resolves
+  // light/dark from the signed-in role unless the operator overrides it.
+  // Semantic tokens (culinary-theme.css :root/.dark) adapt automatically.
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   const isCheezies = typeof window !== 'undefined' ? (localStorage.getItem('culinaryos_active_profile') ?? 'cheezies') === 'cheezies' : true;
   const brandName = isCheezies ? 'Cheezies Gourmet' : 'The Golden Fork Bistro';
@@ -107,7 +114,7 @@ export function App() {
   };
 
   return (
-    <div className="h-screen w-screen bg-[#f8f9fa] text-[#1f2937] font-sans flex flex-col overflow-hidden animate-fadeIn select-none">
+    <div className="h-screen w-screen bg-background text-foreground font-sans flex flex-col overflow-hidden animate-fadeIn select-none">
       {/* Single Unified POS Terminal Navigation Bar (Industrial Tablet Grade) */}
       <header className="bg-slate-900 border-b border-[#263248] px-3 sm:px-5 min-h-16 py-2 flex items-center justify-between shrink-0 shadow-md gap-2 text-white">
         <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
@@ -167,6 +174,16 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setThemeOverride(theme === 'dark' ? 'light' : 'dark')}
+            className="min-h-[48px] min-w-[48px] bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold px-2.5 py-1.5 rounded-xl text-xs hidden sm:flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97]"
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            <span className="material-symbols-outlined text-[20px]">{theme === 'dark' ? 'light_mode' : 'dark_mode'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setEmployee(null)}
             className="min-h-[48px] bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-800/70 font-bold px-3 py-1.5 rounded-xl text-xs uppercase tracking-wider flex items-center gap-1.5 transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 active:scale-[0.97]"
             title="Lock Terminal"
@@ -181,13 +198,13 @@ export function App() {
       <div className="flex-1 flex overflow-hidden relative">
         {/* Left Side: Desktop Dual-Pane Receipt Panel (Hidden on screens < 1024px and when in focused checkout) */}
         {activeOrderId && view === 'menu' && (
-          <div className="hidden lg:flex w-80 xl:w-96 border-r border-[#e5e7eb] bg-white flex-col h-full shrink-0">
+          <div className="hidden lg:flex w-80 xl:w-96 border-r border-border bg-card flex-col h-full shrink-0">
             <OrderView />
           </div>
         )}
 
         {/* Right Side: Active Workspace panel */}
-        <div className="flex-1 h-full overflow-hidden bg-[#f8f9fa] pb-16 lg:pb-0">
+        <div className="flex-1 h-full overflow-hidden bg-background pb-16 lg:pb-0">
           {view === 'dashboard' && <DashboardView />}
           {view === 'tables' && <TablesView />}
           {view === 'menu' && <MenuView />}
@@ -202,7 +219,7 @@ export function App() {
 
         {/* Mobile/Tablet Ergonomic Thumb-Zone Floating Cart Bar (< 1024px) */}
         {activeOrderId && (view === 'menu' || view === 'checkout' || view === 'tables') && (
-          <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-2.5 shadow-2xl flex items-center justify-between gap-3">
+          <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-card/95 backdrop-blur-md border-t border-border px-4 py-2.5 shadow-2xl flex items-center justify-between gap-3">
             <Button
               type="button"
               variant="ghost"
@@ -218,10 +235,10 @@ export function App() {
                 )}
               </div>
               <div>
-                <div className="text-xs font-black text-slate-900">
+                <div className="text-xs font-black text-foreground">
                   {currentOrder?.table_number ? `Table ${currentOrder.table_number}` : 'Current Tab'}
                 </div>
-                <div className="text-[11px] text-slate-500 font-semibold font-mono">
+                <div className="text-[11px] text-muted-foreground font-semibold font-mono">
                   {itemCount} items • ${(orderSubtotal / 100).toFixed(2)}
                 </div>
               </div>
@@ -251,13 +268,13 @@ export function App() {
 
         {/* Mobile Slide-Over Ticket Drawer */}
         <Sheet open={mobileCartOpen} onOpenChange={setMobileCartOpen}>
-          <SheetContent side="bottom" className="p-0 h-[85vh] max-h-[85vh] flex flex-col rounded-t-3xl border-t border-slate-200 shadow-2xl">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 rounded-t-3xl">
+          <SheetContent side="bottom" className="p-0 h-[85vh] max-h-[85vh] flex flex-col rounded-t-3xl border-t border-border shadow-2xl">
+            <div className="p-4 border-b border-border flex items-center justify-between bg-muted/80 rounded-t-3xl">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
                   <ShoppingCart className="w-4 h-4" />
                 </div>
-                <span className="font-black text-xs text-slate-950 uppercase tracking-wider">
+                <span className="font-black text-xs text-foreground uppercase tracking-wider">
                   Live Ticket ({currentOrder?.table_number ? `Table ${currentOrder.table_number}` : 'Open Tab'})
                 </span>
               </div>
