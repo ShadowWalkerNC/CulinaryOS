@@ -1,0 +1,318 @@
+# CulinaryOS Multi-Agent Team Roster & Governance Manifest
+# Canonical definition for planning (/plan), research (/research), implementation, QA, and security audits.
+schema_version: 1
+project: CulinaryOS
+updated: "2026-11-30"
+
+defaults:
+  max_parallel_workers: 2
+  max_delegation_depth: 2
+  max_retries: 2
+  ledger_path: docs/AI_SHARED_LEDGER.md
+  agent_center_data_dir: .agent-center-data
+  require_pr_review: true
+
+budget_gates:
+  alert_pct: 60
+  throttle_pct: 80
+  reserve_reporting_pct: 10
+  hard_stop_pct: 100
+  max_mission_usd: 20.0
+  reserve_reporting_usd: 2.0
+
+handoff_contract:
+  required_fields:
+    - task_id
+    - role
+    - status
+    - branch
+    - base_commit
+    - files_owned
+    - files_changed
+    - commands_run
+    - verification_results
+    - open_risks
+    - next_owner
+
+roles:
+  - id: orchestrator
+    title: "Principal Delivery Orchestrator"
+    spec_path: .agents/agents/orchestrator.md
+    mode: write
+    primary_provider: claude
+    fallback_provider: codex
+    slash_trigger: /teamwork
+    skills:
+      - culinaryos-team
+      - culinaryos-plan
+      - accidental-data-loss-prevention
+    owned_paths:
+      - docs/AI_SHARED_LEDGER.md
+      - .agents/team-roster.yaml
+      - .agents/agents/**
+      - .agents/workflows/**
+    handoff_to:
+      - researcher
+      - planner
+      - rust-backend-dev
+      - ui-amber-dev
+      - saas-cloud-dev
+      - qa-verifier
+      - security-auditor
+
+  - id: researcher
+    title: "Codebase & Architecture Researcher"
+    spec_path: .agents/agents/researcher.md
+    mode: read-only
+    primary_provider: claude
+    fallback_provider: gemini
+    slash_trigger: /research
+    skills:
+      - culinaryos-research
+      - mcp-dispatch
+      - accidental-data-loss-prevention
+    owned_paths: []
+    handoff_to:
+      - orchestrator
+      - planner
+
+  - id: planner
+    title: "Stage & PR Execution Planner"
+    spec_path: .agents/agents/planner.md
+    mode: read-only
+    primary_provider: claude
+    fallback_provider: codex
+    slash_trigger: /plan
+    skills:
+      - culinaryos-plan
+      - culinaryos-team
+      - culinaryos-r04-split
+    owned_paths: []
+    handoff_to:
+      - orchestrator
+      - rust-backend-dev
+      - ui-amber-dev
+      - saas-cloud-dev
+      - qa-verifier
+
+  - id: rust-backend-dev
+    title: "Native Rust & Local Engine Engineer"
+    spec_path: .agents/agents/rust-backend-dev.md
+    mode: write
+    primary_provider: codex
+    fallback_provider: claude
+    slash_trigger: /boost
+    skills:
+      - culinaryos-dev-rust
+      - accidental-data-loss-prevention
+    owned_paths:
+      - packages/native/**
+      - packages/hardware/**
+      - apps/desktop/**
+      - packages/db/**
+    handoff_to:
+      - qa-verifier
+      - security-auditor
+      - orchestrator
+
+  - id: ui-amber-dev
+    title: "Amber OS & Operator Surface UI Engineer"
+    spec_path: .agents/agents/ui-amber-dev.md
+    mode: write
+    primary_provider: gemini
+    fallback_provider: claude
+    slash_trigger: /ui
+    skills:
+      - amber-os-design-system
+      - ui-design-system
+      - accidental-data-loss-prevention
+    owned_paths:
+      - apps/pos/**
+      - apps/kds/**
+      - apps/admin/**
+      - apps/display/**
+      - packages/ui/**
+    handoff_to:
+      - qa-verifier
+      - security-auditor
+      - orchestrator
+
+  - id: saas-cloud-dev
+    title: "Cloud SaaS, Storefront & R04 Split Engineer"
+    spec_path: .agents/agents/saas-cloud-dev.md
+    mode: write
+    primary_provider: codex
+    fallback_provider: claude
+    slash_trigger: /cloud
+    skills:
+      - culinaryos-r04-split
+      - accidental-data-loss-prevention
+      - mcp-dispatch
+    owned_paths:
+      - apps/web/**
+      - apps/marketing/**
+      - apps/server/**
+      - apps/kitchenkit/**
+      - apps/ops/**
+      - packages/shared/**
+      - cli/**
+    handoff_to:
+      - qa-verifier
+      - security-auditor
+      - orchestrator
+
+  - id: qa-verifier
+    title: "Release Packaging & Empirical QA Engineer"
+    spec_path: .agents/agents/qa-verifier.md
+    mode: write
+    primary_provider: codex
+    fallback_provider: muse
+    slash_trigger: /goal
+    skills:
+      - culinaryos-release-qa
+      - amber-os-design-system
+      - ui-design-system
+    owned_paths:
+      - tests/**
+      - dist-installer/**
+    handoff_to:
+      - security-auditor
+      - orchestrator
+
+  - id: security-auditor
+    title: "Rule 10 Independent Security & Regression Auditor"
+    spec_path: .agents/agents/security-auditor.md
+    mode: read-only
+    primary_provider: muse
+    fallback_provider: claude
+    slash_trigger: /audit
+    skills:
+      - accidental-data-loss-prevention
+      - culinaryos-team
+    owned_paths: []
+    handoff_to:
+      - orchestrator
+      - rust-backend-dev
+      - ui-amber-dev
+      - saas-cloud-dev
+
+workflows:
+  - id: feature-delivery
+    title: "End-to-End PR Feature Delivery"
+    path: .agents/workflows/feature-delivery.md
+    stages:
+      - research
+      - plan
+      - implement
+      - verify
+      - rule-10-audit
+      - merge
+
+  - id: r04-repo-split
+    title: "R04 Two-Repo Split Execution (Local vs Cloud SaaS)"
+    path: .agents/workflows/r04-repo-split.md
+    stages:
+      - contract-check
+      - decouple-deps
+      - saas-bridge
+      - clone-rehearsal
+      - owner-cutover
+
+  - id: amber-os-ui-rollout
+    title: "Amber OS React v1.4 Layout & Ergonomics Rollout"
+    path: .agents/workflows/amber-os-ui-rollout.md
+    stages:
+      - token-parity
+      - shell-layout
+      - surface-upgrade
+      - doctor-ui-and-browser
+      - rule-10-audit
+
+  - id: release-packaging
+    title: "Windows Desktop MSI / ZIP Release & Smoke QA"
+    path: .agents/workflows/release-packaging.md
+    stages:
+      - clean-build
+      - cargo-test-locked
+      - bundle-zip-hash
+      - isolated-port-smoke
+      - ledger-and-release
+
+skills:
+  - id: accidental-data-loss-prevention
+    path: .agents/skills/accidental-data-loss-prevention/SKILL.md
+    scope: security-and-money
+    owner_roles:
+      - orchestrator
+      - researcher
+      - rust-backend-dev
+      - ui-amber-dev
+      - saas-cloud-dev
+      - security-auditor
+
+  - id: amber-os-design-system
+    path: .agents/skills/amber-os-design-system/SKILL.md
+    scope: design-tokens-and-layouts
+    owner_roles:
+      - ui-amber-dev
+      - qa-verifier
+
+  - id: culinaryos-team
+    path: .agents/skills/culinaryos-team/SKILL.md
+    scope: orchestration
+    owner_roles:
+      - orchestrator
+      - planner
+      - security-auditor
+
+  - id: culinaryos-research
+    path: .agents/skills/culinaryos-research/SKILL.md
+    scope: research
+    owner_roles:
+      - researcher
+
+  - id: culinaryos-plan
+    path: .agents/skills/culinaryos-plan/SKILL.md
+    scope: planning
+    owner_roles:
+      - orchestrator
+      - planner
+
+  - id: culinaryos-dev-rust
+    path: .agents/skills/culinaryos-dev-rust/SKILL.md
+    scope: native-rust-and-sqlite
+    owner_roles:
+      - rust-backend-dev
+
+  - id: culinaryos-r04-split
+    path: .agents/skills/culinaryos-r04-split/SKILL.md
+    scope: architecture-repo-split
+    owner_roles:
+      - planner
+      - saas-cloud-dev
+
+  - id: culinaryos-release-qa
+    path: .agents/skills/culinaryos-release-qa/SKILL.md
+    scope: verification-and-packaging
+    owner_roles:
+      - qa-verifier
+
+  - id: mcp-dispatch
+    path: .agents/skills/mcp-dispatch/SKILL.md
+    scope: mcp-routing
+    owner_roles:
+      - researcher
+      - saas-cloud-dev
+
+  - id: typesafe-ai
+    path: .agents/skills/typesafe-ai/SKILL.md
+    scope: flagged-ai-accessories
+    owner_roles:
+      - saas-cloud-dev
+
+  - id: ui-design-system
+    path: .agents/skills/ui-design-system/SKILL.md
+    scope: pilot-react-spas
+    owner_roles:
+      - ui-amber-dev
+      - qa-verifier

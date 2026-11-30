@@ -4,7 +4,7 @@ profile: dev-master
 token_budget:
   instructions: 6000
   mcp_schemas: 2000
-  max_skills: 3
+  max_skills: 6
 packages:
   tools:
     - rg
@@ -15,10 +15,14 @@ packages:
     - armada
     - cursor
     - gitleaks
+    - cargo
   skills:
     - accidental-data-loss-prevention
+    - culinaryos-team
+    - culinaryos-plan
+    - culinaryos-research
+    - amber-os-design-system
     - mcp-dispatch
-    - ui-design-system
   mcps:
     - memory
     - sequential-thinking

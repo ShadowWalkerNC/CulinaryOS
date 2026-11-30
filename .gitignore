@@ -52,7 +52,12 @@ target/
 test_output.log
 tsconfig.tsbuildinfo
 *.tsbuildinfo
-.agents/
+.agents/*
+!.agents/team-roster.yaml
+!.agents/agents/
+!.agents/skills/
+!.agents/workflows/
+!.agents/rules/
 .agent-center-data/
 Microsoft/
 *.tmp.mjs
