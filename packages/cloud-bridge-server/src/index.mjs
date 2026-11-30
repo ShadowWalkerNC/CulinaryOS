@@ -153,6 +153,55 @@ function isV1Grant(grant) {
   return grant?.payload && (grant.contractVersion === undefined || grant.contractVersion === 1);
 }
 
+const BRIDGE_ID_PATTERN = /^[a-zA-Z0-9_.-]{1,128}$/;
+const SITE_ID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const validBridgeId = (value) => typeof value === 'string' && BRIDGE_ID_PATTERN.test(value);
+const validCursor = (value) => Number.isSafeInteger(value) && value >= 0;
+
+function grantRejection(verification) {
+  return {
+    ok: false,
+    status: verification.code === 'GRANT_EXPIRED' ? 402 : 401,
+    code: verification.code,
+  };
+}
+
+function canonicalMenuItems(items) {
+  return items.map(({ menuItemId, name, priceCents, station, available, revision }) => ({
+    menuItemId, name, priceCents, station, available, revision,
+  }));
+}
+
+export function menuSnapshotContentSha256(items) {
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalMenuItems(items))).digest('hex');
+}
+
+function validateMenuSnapshot(snapshot) {
+  if (snapshot?.contractVersion !== 1 || !validBridgeId(snapshot.snapshotId) ||
+      typeof snapshot.siteId !== 'string' || !SITE_ID_PATTERN.test(snapshot.siteId) ||
+      !validCursor(snapshot.issuedAt) || !validCursor(snapshot.baseSince) ||
+      snapshot.issuedAt <= snapshot.baseSince || !Array.isArray(snapshot.items) ||
+      !Array.isArray(snapshot.removedIds)) return 'INVALID_MENU_SNAPSHOT';
+
+  const ids = new Set();
+  for (const item of snapshot.items) {
+    if (!validBridgeId(item?.menuItemId) || ids.has(item.menuItemId) ||
+        typeof item.name !== 'string' || item.name.trim() === '' ||
+        typeof item.station !== 'string' || item.station.trim() === '' ||
+        !validCursor(item.priceCents) || typeof item.available !== 'boolean' ||
+        !validCursor(item.revision) || item.revision === 0) return 'INVALID_MENU_SNAPSHOT';
+    ids.add(item.menuItemId);
+  }
+  for (const id of snapshot.removedIds) {
+    if (!validBridgeId(id) || ids.has(id)) return 'INVALID_MENU_SNAPSHOT';
+    ids.add(id);
+  }
+  if (menuSnapshotContentSha256(snapshot.items) !== snapshot.contentSha256) {
+    return 'PAYLOAD_CHECKSUM_MISMATCH';
+  }
+  return null;
+}
+
 export function verifySaasGrantEd25519(grant, expectedSiteId, publicKeys, nowUnix) {
   if (!isV1Grant(grant) || typeof grant.keyId !== 'string' || !KEY_ID_PATTERN.test(grant.keyId) ||
       typeof grant.signatureHex !== 'string' || !/^[a-f0-9]{128}$/i.test(grant.signatureHex)) {
@@ -216,6 +265,7 @@ export class CulinaryCloudVault {
     }
     // siteId -> { customerId, batches: Map<batchId, envelope>, events: Array }
     this.storageBySite = new Map();
+    this.menuSnapshotsBySite = new Map();
     // siteId -> Array<RelayedOnlineOrder>
     this.onlineOrdersBySite = new Map();
     // Processed Stripe webhook event IDs for idempotency (Rule 3)
@@ -250,7 +300,7 @@ export class CulinaryCloudVault {
   ingestStorageSyncBatch(signedGrant, envelope, nowUnix) {
     const verification = this.verifyGrant(signedGrant, envelope.siteId, nowUnix);
     if (!verification.ok) {
-      return { ok: false, status: 401, code: verification.code };
+      return grantRejection(verification);
     }
     if (!verification.payload.addons.includes(SAAS_ADDONS.CLOUD_STORAGE_SYNC)) {
       return { ok: false, status: 403, code: 'SAAS_ADDON_REQUIRED' };
@@ -258,10 +308,15 @@ export class CulinaryCloudVault {
     if (verification.payload.customerId !== envelope.customerId) {
       return { ok: false, status: 403, code: 'CROSS_TENANT_DENIED' };
     }
+    if ((envelope.contractVersion !== undefined && envelope.contractVersion !== 1) ||
+        !validBridgeId(envelope.batchId) || !Array.isArray(envelope.events) ||
+        envelope.eventCount !== envelope.events.length) {
+      return { ok: false, status: 422, code: 'INVALID_SYNC_BATCH' };
+    }
 
     const actualSha256 = crypto
       .createHash('sha256')
-      .update(Buffer.from(JSON.stringify(envelope.events ?? []), 'utf8'))
+      .update(Buffer.from(JSON.stringify(envelope.events), 'utf8'))
       .digest('hex');
 
     if (actualSha256 !== envelope.payloadSha256) {
@@ -282,24 +337,32 @@ export class CulinaryCloudVault {
       return { ok: false, status: 403, code: 'CROSS_TENANT_DENIED' };
     }
 
-    // Idempotent batch deduplication
-    if (!siteBucket.batches.has(envelope.batchId)) {
-      siteBucket.batches.set(envelope.batchId, envelope);
-      siteBucket.events.push(...envelope.events);
+    const previous = siteBucket.batches.get(envelope.batchId);
+    if (previous) {
+      if (previous.payloadSha256 !== actualSha256) {
+        return { ok: false, status: 409, code: 'SYNC_BATCH_CONFLICT' };
+      }
+      return {
+        ok: true, status: 200, batchId: envelope.batchId,
+        storedEventsCount: previous.storedEventsCount, deduplicated: true,
+      };
     }
-
+    const storedEventsCount = siteBucket.events.length + envelope.events.length;
+    siteBucket.events = siteBucket.events.concat(structuredClone(envelope.events));
+    siteBucket.batches.set(envelope.batchId, { payloadSha256: actualSha256, storedEventsCount });
     return {
       ok: true,
       status: 200,
       batchId: envelope.batchId,
-      storedEventsCount: siteBucket.events.length,
+      storedEventsCount,
+      deduplicated: false,
     };
   }
 
   getSiteStoredEvents(signedGrant, siteId, nowUnix) {
     const verification = this.verifyGrant(signedGrant, siteId, nowUnix);
     if (!verification.ok) {
-      return { ok: false, status: 401, code: verification.code };
+      return grantRejection(verification);
     }
     const bucket = this.storageBySite.get(siteId);
     if (!bucket) {
@@ -309,6 +372,58 @@ export class CulinaryCloudVault {
       return { ok: false, status: 403, code: 'CROSS_TENANT_DENIED' };
     }
     return { ok: true, status: 200, events: [...bucket.events] };
+  }
+
+  publishMenuSnapshot(customerId, snapshot) {
+    const error = validateMenuSnapshot(snapshot);
+    if (error || typeof customerId !== 'string' || !customerId.trim()) {
+      return { ok: false, status: 422, code: error || 'INVALID_CUSTOMER' };
+    }
+    const { contractVersion, siteId, snapshotId, issuedAt, baseSince, items, removedIds, contentSha256 } = snapshot;
+    const canonical = {
+      contractVersion, siteId, snapshotId, issuedAt, baseSince,
+      items: canonicalMenuItems(items), removedIds: [...removedIds], contentSha256,
+    };
+    const site = this.menuSnapshotsBySite.get(siteId) ?? { customerId, cursor: 0, byId: new Map() };
+    if (site.customerId !== customerId) {
+      return { ok: false, status: 403, code: 'CROSS_TENANT_DENIED' };
+    }
+    const previous = site.byId.get(snapshotId);
+    if (previous) {
+      if (JSON.stringify(previous) !== JSON.stringify(canonical)) {
+        return { ok: false, status: 409, code: 'MENU_SNAPSHOT_CONFLICT' };
+      }
+      return { ok: true, status: 200, snapshotId, deduplicated: true };
+    }
+    if (issuedAt <= site.cursor || (baseSince !== 0 && baseSince !== site.cursor)) {
+      return { ok: false, status: 409, code: 'MENU_SNAPSHOT_BASE_MISMATCH' };
+    }
+    site.byId.set(snapshotId, canonical);
+    site.cursor = issuedAt;
+    this.menuSnapshotsBySite.set(siteId, site);
+    return { ok: true, status: 201, snapshotId, deduplicated: false };
+  }
+
+  getMenuSnapshot(signedGrant, siteId, since, nowUnix) {
+    const verified = this.verifyGrant(signedGrant, siteId, nowUnix);
+    if (!verified.ok) {
+      return grantRejection(verified);
+    }
+    if (!verified.payload.addons.includes(SAAS_ADDONS.CLOUD_STORAGE_SYNC)) {
+      return { ok: false, status: 403, code: 'SAAS_ADDON_REQUIRED' };
+    }
+    if (!validCursor(since)) return { ok: false, status: 422, code: 'INVALID_SNAPSHOT_CURSOR' };
+    const site = this.menuSnapshotsBySite.get(siteId);
+    if (site && site.customerId !== verified.payload.customerId) {
+      return { ok: false, status: 403, code: 'CROSS_TENANT_DENIED' };
+    }
+    if (!site || since >= site.cursor) return { ok: true, status: 204 };
+    for (const snapshot of site.byId.values()) {
+      if (snapshot.issuedAt > since && (snapshot.baseSince === 0 || snapshot.baseSince === since)) {
+        return { ok: true, status: 200, snapshot: structuredClone(snapshot) };
+      }
+    }
+    return { ok: false, status: 409, code: 'MENU_SNAPSHOT_BASE_MISMATCH' };
   }
 
   /**
@@ -334,7 +449,7 @@ export class CulinaryCloudVault {
   drainPendingOnlineOrders(signedGrant, siteId, nowUnix) {
     const verification = this.verifyGrant(signedGrant, siteId, nowUnix);
     if (!verification.ok) {
-      return { ok: false, status: 401, code: verification.code };
+      return grantRejection(verification);
     }
     if (!verification.payload.addons.includes(SAAS_ADDONS.ONLINE_ORDERING_BRIDGE)) {
       return { ok: false, status: 403, code: 'SAAS_ADDON_REQUIRED' };

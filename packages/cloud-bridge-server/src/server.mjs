@@ -34,6 +34,16 @@ export function createCloudBridgeHttpHandler({
     const provided = Buffer.from(token);
     return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
   }
+
+  function readGrantBearer(req) {
+    const match = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(req.headers.authorization ?? '');
+    if (!match) return null;
+    try {
+      return JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
   // email (lowercase) -> { tenantId, restaurantName, email, timezone, createdAt }
   const signupsByEmail = new Map();
 
@@ -197,7 +207,41 @@ export function createCloudBridgeHttpHandler({
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/v1/cloud/storage/ingest') {
+    if (req.method === 'POST' && pathname === '/v1/menu/snapshot/publish') {
+      if (!authorizedAdmin(req)) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED' });
+        return;
+      }
+      let body;
+      try {
+        body = JSON.parse(await readRawBody(req));
+      } catch {
+        sendJson(res, 400, { ok: false, code: 'INVALID_JSON' });
+        return;
+      }
+      const result = vault.publishMenuSnapshot(body?.customerId, body?.snapshot);
+      sendJson(res, result.status, result);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/v1/menu/snapshot') {
+      const since = url.searchParams.get('since') ?? '0';
+      const result = vault.getMenuSnapshot(
+        readGrantBearer(req),
+        url.searchParams.get('siteId'),
+        /^\d+$/.test(since) ? Number(since) : NaN,
+        Math.floor(Date.now() / 1000)
+      );
+      if (result.status === 204) {
+        res.writeHead(204, { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+        res.end();
+      } else {
+        sendJson(res, result.status, result.snapshot ?? result);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && ['/v1/cloud/storage/ingest', '/v1/cloud/sync'].includes(pathname)) {
       let body;
       try {
         body = JSON.parse(await readRawBody(req));
@@ -206,7 +250,9 @@ export function createCloudBridgeHttpHandler({
         return;
       }
       const nowUnix = Math.floor(Date.now() / 1000);
-      const result = vault.ingestStorageSyncBatch(body?.signedGrant, body?.envelope || {}, nowUnix);
+      const result = pathname === '/v1/cloud/sync'
+        ? vault.ingestStorageSyncBatch(readGrantBearer(req), body ?? {}, nowUnix)
+        : vault.ingestStorageSyncBatch(body?.signedGrant, body?.envelope || {}, nowUnix);
       sendJson(res, result.status, result);
       return;
     }

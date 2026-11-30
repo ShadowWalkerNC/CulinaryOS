@@ -1,3 +1,4 @@
+use crate::cloud_bridge::{valid_bridge_id, MenuSnapshotPayload, RelayedOnlineOrder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +10,11 @@ use std::{
 use tempfile::NamedTempFile;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+
+fn serialized_sha256(value: &impl Serialize) -> Result<String, LocalStoreError> {
+    let bytes = serde_json::to_vec(value).map_err(|_| LocalStoreError::Storage)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum LocalStoreError {
@@ -553,6 +559,12 @@ pub struct StoreState {
     pub seat_cash_receipts: BTreeMap<String, SeatCashReceipt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_split_cancellations: BTreeMap<String, SeatSplitCancellation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    relay_receipts: BTreeMap<String, RelayedOrderReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu_snapshot_cursor: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    menu_snapshot_receipts: BTreeMap<String, String>,
     pub sync_outbox: Vec<serde_json::Value>,
     #[serde(default)]
     pub pantry: BTreeMap<String, PantryItemRecord>,
@@ -644,6 +656,13 @@ struct LegacyStoreStateV1 {
 struct RawEnvelope {
     sha256: String,
     state: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayedOrderReceipt {
+    request_sha256: String,
+    pub order: OrderRecord,
+    pub tickets: Vec<KitchenTicket>,
 }
 
 pub struct LocalStore {
@@ -789,6 +808,9 @@ impl LocalStore {
             seat_split_plans: BTreeMap::new(),
             seat_cash_receipts: BTreeMap::new(),
             seat_split_cancellations: BTreeMap::new(),
+            relay_receipts: BTreeMap::new(),
+            menu_snapshot_cursor: None,
+            menu_snapshot_receipts: BTreeMap::new(),
             sync_outbox: Vec::new(),
             pantry: BTreeMap::new(),
             purchase_orders: BTreeMap::new(),
@@ -1150,6 +1172,17 @@ impl LocalStore {
         table_number: String,
         items_input: Vec<(String, i64, u32, u32)>,
     ) -> Result<OrderRecord, LocalStoreError> {
+        let order = self.stage_order(order_id, table_number, items_input)?;
+        self.save()?;
+        Ok(order)
+    }
+
+    fn stage_order(
+        &mut self,
+        order_id: Option<String>,
+        table_number: String,
+        items_input: Vec<(String, i64, u32, u32)>,
+    ) -> Result<OrderRecord, LocalStoreError> {
         let id = order_id.unwrap_or_else(|| {
             let mut rnd = [0u8; 8];
             let _ = getrandom::fill(&mut rnd);
@@ -1194,8 +1227,9 @@ impl LocalStore {
         }
 
         // 8.25% integer-cent rounded tax
-        let tax_cents = (subtotal_cents * 825 + 5000) / 10_000;
-        let total_cents = subtotal_cents + tax_cents;
+        let tax_cents = ((i128::from(subtotal_cents) * 825 + 5000) / 10_000) as i64;
+        let total_cents = subtotal_cents.checked_add(tax_cents)
+            .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
 
         let order = OrderRecord {
             id: id.clone(),
@@ -1214,7 +1248,6 @@ impl LocalStore {
             "orderId": order.id,
             "totalCents": order.total_cents
         }));
-        self.save()?;
         Ok(order)
     }
 
@@ -1222,6 +1255,12 @@ impl LocalStore {
         &mut self,
         order_id: &str,
     ) -> Result<Vec<KitchenTicket>, LocalStoreError> {
+        let tickets = self.stage_kitchen_send(order_id)?;
+        self.save()?;
+        Ok(tickets)
+    }
+
+    fn stage_kitchen_send(&mut self, order_id: &str) -> Result<Vec<KitchenTicket>, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
         let order = self
             .state
@@ -1273,8 +1312,57 @@ impl LocalStore {
             self.state.tickets.insert(ticket_id, ticket.clone());
             created.push(ticket);
         }
-        self.save()?;
         Ok(created)
+    }
+
+    fn commit_cloud_mutation<T>(
+        &mut self,
+        mutate: impl FnOnce(&mut Self) -> Result<T, LocalStoreError>,
+    ) -> Result<T, LocalStoreError> {
+        let previous = self.state.clone();
+        let result = mutate(self).and_then(|receipt| self.save().map(|()| receipt));
+        if result.is_err() {
+            self.state = previous;
+        }
+        result
+    }
+
+    pub fn ingest_relayed_order(
+        &mut self,
+        relayed: RelayedOnlineOrder,
+    ) -> Result<(RelayedOrderReceipt, bool), LocalStoreError> {
+        if relayed.contract_version != 1 || !valid_bridge_id(&relayed.external_order_id)
+            || relayed.idempotency_key.as_deref().is_some_and(|key| !valid_bridge_id(key))
+        {
+            return Err(LocalStoreError::InvalidInput("Invalid relay version or order identifier"));
+        }
+        let request_sha256 = serialized_sha256(&relayed)?;
+        if let Some(receipt) = self.state.relay_receipts.get(&relayed.external_order_id) {
+            if receipt.request_sha256 == request_sha256 {
+                return Ok((receipt.clone(), true));
+            }
+            return Err(LocalStoreError::Conflict("External order ID already has a different payload"));
+        }
+        if relayed.items.is_empty() || relayed.items.iter().any(|item| {
+            item.quantity <= 0 || !self.state.menu.contains_key(&item.menu_item_id)
+        }) {
+            return Err(LocalStoreError::InvalidInput("Relay items require a known menu item and positive quantity"));
+        }
+
+        let order_id = format!("online-{}", relayed.external_order_id);
+        let items = relayed.items.into_iter().map(|item| (item.menu_item_id, item.quantity, 1, 1)).collect();
+        self.commit_cloud_mutation(|store| {
+            store.stage_order(
+                Some(order_id.clone()),
+                format!("Online ({})", relayed.customer_name),
+                items,
+            )?;
+            let tickets = store.stage_kitchen_send(&order_id)?;
+            let order = store.state.orders[&order_id].clone();
+            let receipt = RelayedOrderReceipt { request_sha256, order, tickets };
+            store.state.relay_receipts.insert(relayed.external_order_id, receipt.clone());
+            Ok((receipt, false))
+        })
     }
 
     pub fn calculate_theoretical_food_cost(&self) -> (i64, i64, i64) {
@@ -2263,6 +2351,47 @@ impl LocalStore {
     }
 
     // Menu & 86 Item Controls
+    pub fn apply_menu_snapshot(&mut self, snapshot: MenuSnapshotPayload) -> Result<bool, LocalStoreError> {
+        snapshot.verify(self.site_id())?;
+        let digest = serialized_sha256(&snapshot)?;
+        if let Some(previous) = self.state.menu_snapshot_receipts.get(&snapshot.snapshot_id) {
+            if previous == &digest {
+                return Ok(true);
+            }
+            return Err(LocalStoreError::Conflict("Menu snapshot ID already has different content"));
+        }
+        let cursor = self.state.menu_snapshot_cursor.unwrap_or(0);
+        if snapshot.issued_at <= cursor || (snapshot.base_since != 0 && snapshot.base_since != cursor) {
+            return Err(LocalStoreError::Conflict("Menu snapshot is stale or its base revision is missing"));
+        }
+
+        self.commit_cloud_mutation(|store| {
+            for id in snapshot.removed_ids {
+                store.state.menu.remove(&id);
+            }
+            for item in snapshot.items {
+                let category = store.state.menu.get(&item.menu_item_id)
+                    .map_or_else(|| "Online".to_string(), |existing| existing.category.clone());
+                store.state.menu.insert(item.menu_item_id.clone(), MenuItem {
+                    id: item.menu_item_id,
+                    name: item.name,
+                    category,
+                    station: item.station,
+                    price_cents: item.price_cents,
+                    available: item.available,
+                });
+            }
+            store.state.menu_snapshot_cursor = Some(snapshot.issued_at);
+            store.record_outbox(serde_json::json!({
+                "type": "menu.snapshot.applied",
+                "snapshotId": snapshot.snapshot_id,
+                "issuedAt": snapshot.issued_at,
+            }));
+            store.state.menu_snapshot_receipts.insert(snapshot.snapshot_id, digest);
+            Ok(false)
+        })
+    }
+
     pub fn get_menu_item(&self, item_id: &str) -> Option<MenuItem> {
         self.state.menu.get(item_id).cloned()
     }
@@ -3330,6 +3459,37 @@ mod tests {
         assert_ne!(plan.order_revision, sent.seat_split_plan().unwrap().order_revision);
         sent.total_cents += 1;
         assert!(sent.seat_split_plan().is_err());
+    }
+
+    #[test]
+    fn failed_cloud_writes_restore_the_menu_order_tickets_and_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let site_id = Uuid::from_u128(42);
+        let mut store = LocalStore::open_or_init(&dir.path().join("cloud.db"), site_id).unwrap();
+        let before = serde_json::to_value(&store.state).unwrap();
+        store.path = dir.path().join("blocked");
+        fs::create_dir(&store.path).unwrap();
+
+        let snapshot = MenuSnapshotPayload {
+            contract_version: 1,
+            snapshot_id: "snapshot-1".into(),
+            site_id,
+            issued_at: 1500,
+            base_since: 0,
+            items: vec![],
+            removed_ids: vec!["item-ribeye".into()],
+            content_sha256: serialized_sha256(&Vec::<String>::new()).unwrap(),
+        };
+        assert_eq!(store.apply_menu_snapshot(snapshot), Err(LocalStoreError::Storage));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
+
+        let relayed = serde_json::from_value(serde_json::json!({
+            "externalOrderId": "web-99", "customerName": "Test Customer",
+            "fulfillmentMode": "pickup",
+            "items": [{"menuItemId": "item-ribeye", "quantity": 1}]
+        })).unwrap();
+        assert!(matches!(store.ingest_relayed_order(relayed), Err(LocalStoreError::Storage)));
+        assert_eq!(serde_json::to_value(&store.state).unwrap(), before);
     }
 
     #[test]

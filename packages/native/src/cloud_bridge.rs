@@ -1,4 +1,4 @@
-use crate::local_store::{KitchenTicket, LocalStore, LocalStoreError, OrderRecord};
+use crate::local_store::{LocalStore, LocalStoreError, RelayedOrderReceipt};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -116,6 +116,8 @@ pub enum CloudBridgeError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncEnvelope {
+    #[serde(default = "contract_version")]
+    pub contract_version: u8,
     pub batch_id: String,
     pub site_id: Uuid,
     pub customer_id: String,
@@ -128,10 +130,129 @@ pub struct CloudSyncEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayedOnlineOrder {
+    #[serde(default = "contract_version")]
+    pub contract_version: u8,
     pub external_order_id: String,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     pub customer_name: String,
     pub fulfillment_mode: String,
-    pub items: Vec<(String, i64)>,
+    #[serde(default)]
+    pub placed_at_unix: Option<u64>,
+    pub items: Vec<RelayedOrderItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "RelayedOrderItemInput", rename_all = "camelCase")]
+pub struct RelayedOrderItem {
+    pub menu_item_id: String,
+    pub quantity: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RelayedOrderItemInput {
+    #[serde(rename_all = "camelCase")]
+    Named {
+        menu_item_id: String,
+        quantity: i64,
+    },
+    Legacy(String, i64),
+}
+
+impl From<RelayedOrderItemInput> for RelayedOrderItem {
+    fn from(input: RelayedOrderItemInput) -> Self {
+        let (menu_item_id, quantity) = match input {
+            RelayedOrderItemInput::Named {
+                menu_item_id,
+                quantity,
+            } => (menu_item_id, quantity),
+            RelayedOrderItemInput::Legacy(id, quantity) => (id, quantity),
+        };
+        Self {
+            menu_item_id,
+            quantity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuSnapshotItem {
+    pub menu_item_id: String,
+    pub name: String,
+    pub price_cents: i64,
+    pub station: String,
+    pub available: bool,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuSnapshotPayload {
+    pub contract_version: u8,
+    pub site_id: Uuid,
+    pub snapshot_id: String,
+    pub issued_at: u64,
+    pub base_since: u64,
+    pub items: Vec<MenuSnapshotItem>,
+    pub removed_ids: Vec<String>,
+    pub content_sha256: String,
+}
+
+impl MenuSnapshotPayload {
+    pub fn verify(&self, site_id: Uuid) -> Result<(), LocalStoreError> {
+        if self.site_id != site_id {
+            return Err(LocalStoreError::Forbidden(
+                "Menu snapshot belongs to another site",
+            ));
+        }
+        if self.contract_version != 1
+            || !valid_bridge_id(&self.snapshot_id)
+            || self.issued_at <= self.base_since
+            || self.issued_at > MAX_WIRE_INTEGER
+        {
+            return Err(LocalStoreError::InvalidInput(
+                "Invalid menu snapshot metadata",
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        for item in &self.items {
+            if !valid_bridge_id(&item.menu_item_id)
+                || !ids.insert(item.menu_item_id.as_str())
+                || item.name.trim().is_empty()
+                || item.station.trim().is_empty()
+                || !(0..=MAX_WIRE_INTEGER as i64).contains(&item.price_cents)
+                || item.revision == 0
+                || item.revision > MAX_WIRE_INTEGER
+            {
+                return Err(LocalStoreError::InvalidInput(
+                    "Invalid or duplicate menu snapshot item",
+                ));
+            }
+        }
+        for id in &self.removed_ids {
+            if !valid_bridge_id(id) || !ids.insert(id.as_str()) {
+                return Err(LocalStoreError::InvalidInput(
+                    "Invalid or duplicate menu snapshot removal",
+                ));
+            }
+        }
+        let canonical_items =
+            serde_json::to_vec(&self.items).map_err(|_| LocalStoreError::Storage)?;
+        if hex::encode(Sha256::digest(canonical_items)) != self.content_sha256 {
+            return Err(LocalStoreError::InvalidInput(
+                "Menu snapshot checksum mismatch",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const MAX_WIRE_INTEGER: u64 = (1 << 53) - 1;
+
+pub(crate) fn valid_bridge_id(id: &str) -> bool {
+    id.len() <= 128 && valid_key_id(id)
 }
 
 pub fn sign_entitlement_payload(
@@ -318,15 +439,17 @@ impl CloudBridge {
         now_unix: u64,
     ) -> Result<CloudSyncEnvelope, CloudBridgeError> {
         let grant = self.require_addon(SaasAddon::CloudStorageSync, now_unix)?;
+        let mut rnd = [0u8; 16];
+        getrandom::fill(&mut rnd)
+            .map_err(|_| CloudBridgeError::StoreError(LocalStoreError::Storage))?;
         let events = store
             .drain_sync_outbox()
             .map_err(CloudBridgeError::StoreError)?;
         let serialized =
             serde_json::to_vec(&events).map_err(|_| CloudBridgeError::InvalidSignature)?;
         let payload_sha256 = hex::encode(Sha256::digest(&serialized));
-        let mut rnd = [0u8; 8];
-        let _ = getrandom::fill(&mut rnd);
         Ok(CloudSyncEnvelope {
+            contract_version: 1,
             batch_id: format!("sync-{}", hex::encode(rnd)),
             site_id: grant.site_id,
             customer_id: grant.customer_id.clone(),
@@ -345,25 +468,11 @@ impl CloudBridge {
         store: &mut LocalStore,
         relayed: RelayedOnlineOrder,
         now_unix: u64,
-    ) -> Result<(OrderRecord, Vec<KitchenTicket>), CloudBridgeError> {
+    ) -> Result<(RelayedOrderReceipt, bool), CloudBridgeError> {
         self.require_addon(SaasAddon::OnlineOrderingBridge, now_unix)?;
-        let items_with_seat_course = relayed
-            .items
-            .into_iter()
-            .map(|(menu_id, qty)| (menu_id, qty, 1, 1))
-            .collect();
-        let order_id = format!("online-{}", relayed.external_order_id);
-        let order = store
-            .create_order(
-                Some(order_id.clone()),
-                format!("Online ({})", relayed.customer_name),
-                items_with_seat_course,
-            )
-            .map_err(CloudBridgeError::StoreError)?;
-        let tickets = store
-            .send_order_to_kitchen(&order_id)
-            .map_err(CloudBridgeError::StoreError)?;
-        Ok((order, tickets))
+        store
+            .ingest_relayed_order(relayed)
+            .map_err(CloudBridgeError::StoreError)
     }
 }
 
@@ -509,21 +618,28 @@ mod tests {
         assert!(bridge.is_connected());
 
         // Relay online order from SaaS bridge -> local store reprices & fires to KDS
-        let (online_order, kds_tickets) = bridge
+        let (receipt, deduplicated) = bridge
             .ingest_relayed_online_order(
                 &mut store,
                 RelayedOnlineOrder {
+                    contract_version: 1,
                     external_order_id: "web-901".to_string(),
+                    idempotency_key: None,
+                    placed_at_unix: None,
                     customer_name: "Nathaniel".to_string(),
                     fulfillment_mode: "pickup".to_string(),
-                    items: vec![("item-ribeye".to_string(), 1)],
+                    items: vec![RelayedOrderItem {
+                        menu_item_id: "item-ribeye".into(),
+                        quantity: 1,
+                    }],
                 },
                 1_500,
             )
             .unwrap();
-        assert_eq!(online_order.subtotal_cents, 4600);
-        assert_eq!(kds_tickets.len(), 1);
-        assert_eq!(kds_tickets[0].station, "grill");
+        assert!(!deduplicated);
+        assert_eq!(receipt.order.subtotal_cents, 4600);
+        assert_eq!(receipt.tickets.len(), 1);
+        assert_eq!(receipt.tickets[0].station, "grill");
 
         // Prepare cloud storage sync batch containing both the local order and online order
         let sync_batch = bridge

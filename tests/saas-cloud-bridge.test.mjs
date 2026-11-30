@@ -8,6 +8,7 @@ import {
   generateEd25519KeyPair,
   issueSaasGrant,
   issueSaasGrantEd25519,
+  menuSnapshotContentSha256,
   verifySaasGrant,
 } from '../packages/cloud-bridge-server/src/index.mjs';
 import { createCloudBridgeHttpHandler } from '../packages/cloud-bridge-server/src/server.mjs';
@@ -104,11 +105,20 @@ describe('CulinaryOS-SaaS Private Repo â€” Installed Rust App Cloud Bridge 
     const res = vault.ingestStorageSyncBatch(grantA, envelope, 1500);
     assert.equal(res.ok, true);
     assert.equal(res.storedEventsCount, 2);
+    assert.equal(res.deduplicated, false);
 
     // Duplicate batch upload is idempotent
     const dup = vault.ingestStorageSyncBatch(grantA, envelope, 1500);
     assert.equal(dup.ok, true);
     assert.equal(dup.storedEventsCount, 2);
+    assert.equal(dup.deduplicated, true);
+    const changedEvents = [{ type: 'order.created', totalCents: 500 }];
+    const changed = { ...envelope, events: changedEvents, eventCount: 1 };
+    assert.equal(vault.ingestStorageSyncBatch(grantA, changed, 1500).code, 'PAYLOAD_CHECKSUM_MISMATCH');
+    changed.payloadSha256 = crypto.createHash('sha256').update(JSON.stringify(changedEvents)).digest('hex');
+    assert.equal(vault.ingestStorageSyncBatch(grantA, changed, 1500).status, 409);
+    assert.equal(vault.ingestStorageSyncBatch(grantA, envelope, 100000).status, 402);
+    assert.deepEqual(vault.getSiteStoredEvents(grantA, SITE_A, 1500).events, events);
 
     // Site B cannot read Site A's cloud storage
     const crossRead = vault.getSiteStoredEvents(grantB, SITE_A, 1500);
@@ -331,6 +341,91 @@ it('publishes public keys and issues Ed25519 grants only to authorized callers',
     assert.equal(signedGrant.keyId, 'active');
     const vault = new CulinaryCloudVault({ publicKeyHexById: { active: publicKeyHex } });
     assert.equal(vault.verifyGrant(signedGrant, VECTOR_OPTIONS.siteId, 1500).ok, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+const MENU_SNAPSHOT = {
+  contractVersion: 1,
+  siteId: SITE_A,
+  snapshotId: 'menu-first',
+  issuedAt: 1500,
+  baseSince: 0,
+  items: [{
+    menuItemId: 'item-margherita', name: 'Margherita Special', priceCents: 1350,
+    station: 'hot', available: true, revision: 1,
+  }],
+  removedIds: [],
+  contentSha256: '50ab46fe79a85d7ffea63ca57f19a8793cd9e21250acf7cd91d3d0f2dace6560',
+};
+
+it('publishes idempotent site-scoped snapshots matching the Rust menu digest', () => {
+  const vault = new CulinaryCloudVault({ signingSecret: SIGNING_SECRET });
+  const grant = issueSaasGrant({ ...VECTOR_OPTIONS, siteId: SITE_A }, SIGNING_SECRET);
+  const wrongSite = issueSaasGrant({ ...VECTOR_OPTIONS, siteId: SITE_B }, SIGNING_SECRET);
+  const wrongCustomer = issueSaasGrant({
+    ...VECTOR_OPTIONS, siteId: SITE_A, customerId: 'different-customer',
+  }, SIGNING_SECRET);
+  const customer = grant.payload.customerId;
+  assert.equal(menuSnapshotContentSha256(MENU_SNAPSHOT.items), MENU_SNAPSHOT.contentSha256);
+  assert.equal(vault.publishMenuSnapshot(customer, {
+    ...MENU_SNAPSHOT, contentSha256: '00'.repeat(32),
+  }).status, 422);
+  assert.equal(vault.publishMenuSnapshot(customer, {
+    ...MENU_SNAPSHOT, items: [{ ...MENU_SNAPSHOT.items[0], priceCents: 13.5 }],
+  }).status, 422);
+  assert.equal(vault.getMenuSnapshot(grant, SITE_A, 0, 1500).status, 204);
+  assert.equal(vault.publishMenuSnapshot(customer, MENU_SNAPSHOT).status, 201);
+  assert.equal(vault.publishMenuSnapshot(customer, MENU_SNAPSHOT).deduplicated, true);
+  assert.equal(vault.publishMenuSnapshot(customer, { ...MENU_SNAPSHOT, issuedAt: 1501 }).status, 409);
+  assert.equal(vault.getMenuSnapshot(wrongSite, SITE_A, 0, 1500).code, 'WRONG_SITE');
+  assert.equal(vault.getMenuSnapshot(wrongCustomer, SITE_A, 0, 1500).status, 403);
+  assert.equal(vault.publishMenuSnapshot('different-customer', MENU_SNAPSHOT).status, 403);
+  assert.equal(vault.getMenuSnapshot(grant, SITE_A, 0, 2601).status, 402);
+  assert.deepEqual(vault.getMenuSnapshot(grant, SITE_A, 0, 1500).snapshot, MENU_SNAPSHOT);
+
+  const delta = {
+    ...MENU_SNAPSHOT, snapshotId: 'menu-next', baseSince: 1500, issuedAt: 1510,
+    items: [], removedIds: ['item-margherita'], contentSha256: menuSnapshotContentSha256([]),
+  };
+  assert.equal(vault.publishMenuSnapshot(customer, { ...delta, baseSince: 1499 }).status, 409);
+  assert.equal(vault.publishMenuSnapshot(customer, delta).status, 201);
+  assert.deepEqual(vault.getMenuSnapshot(grant, SITE_A, 1500, 1500).snapshot, delta);
+  assert.equal(vault.getMenuSnapshot(grant, SITE_A, 1510, 1500).status, 204);
+});
+
+it('requires authenticated snapshot publication and an active grant for HTTP pulls', async () => {
+  const { privateKey } = generateEd25519KeyPair();
+  const adminKey = 'test-only-menu-admin';
+  const server = http.createServer(createCloudBridgeHttpHandler({
+    signingKey: { keyId: 'test-menu-key', privateKey },
+    adminKey,
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const publish = `${baseUrl}/v1/menu/snapshot/publish`;
+  const read = `${baseUrl}/v1/menu/snapshot?siteId=${SITE_A}`;
+  const now = Math.floor(Date.now() / 1000);
+  const grant = issueSaasGrantEd25519({
+    ...VECTOR_OPTIONS, siteId: SITE_A, issuedAtUnix: now, expiresAtUnix: now + 60,
+  }, 'test-menu-key', privateKey);
+  const headers = { 'Content-Type': 'application/json', 'X-SaaS-Admin-Key': adminKey };
+  const auth = { Authorization: `Bearer ${Buffer.from(JSON.stringify(grant)).toString('base64url')}` };
+  try {
+    assert.equal((await fetch(publish, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(read)).status, 401);
+    const result = await fetch(publish, {
+      method: 'POST', headers,
+      body: JSON.stringify({ customerId: grant.payload.customerId, snapshot: MENU_SNAPSHOT }),
+    });
+    assert.equal(result.status, 201);
+    const snapshot = await fetch(read, { headers: auth });
+    assert.equal(snapshot.status, 200);
+    assert.equal(snapshot.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await snapshot.json(), MENU_SNAPSHOT);
+    assert.equal((await fetch(`${read}&since=1500`, { headers: auth })).status, 204);
+    assert.equal((await fetch(`${baseUrl}/v1/menu/snapshot?siteId=${SITE_B}`, { headers: auth })).status, 401);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

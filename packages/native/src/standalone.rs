@@ -1,6 +1,7 @@
 use crate::{
     cloud_bridge::{
-        sign_entitlement_payload, CloudBridge, CloudBridgeError, Ed25519PublicKeyRegistry, RelayedOnlineOrder,
+        sign_entitlement_payload, CloudBridge, CloudBridgeError, Ed25519PublicKeyRegistry,
+        MenuSnapshotPayload, RelayedOnlineOrder,
         SaasAddon, SaasEntitlementPayload, SignedSaasGrant,
     },
     local_store::{
@@ -10,7 +11,7 @@ use crate::{
     },
 };
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
+    extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -21,6 +22,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -37,6 +39,7 @@ struct InnerState {
     cloud: CloudBridge,
     saas_signing_secret: String,
     saas_public_keys: Ed25519PublicKeyRegistry,
+    cloud_relay_token_digest: Option<[u8; 32]>,
     pin_throttles: HashMap<String, PinThrottleState>,
     sessions: HashMap<String, StandaloneSession>,
 }
@@ -350,6 +353,9 @@ impl StandaloneService {
                 cloud: CloudBridge::new(),
                 saas_signing_secret,
                 saas_public_keys,
+                cloud_relay_token_digest: std::env::var("CULINARYOS_CLOUD_RELAY_TOKEN").ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| Sha256::digest(value.as_bytes()).into()),
                 pin_throttles: HashMap::new(),
                 sessions: HashMap::new(),
             })),
@@ -495,6 +501,7 @@ impl StandaloneService {
             .route("/v1/cloud/demo-enroll", post(cloud_demo_enroll))
             .route("/v1/cloud/sync", post(cloud_sync))
             .route("/v1/cloud/inbound-orders", post(cloud_inbound_order))
+            .route("/v1/menu/snapshot/apply", post(cloud_apply_menu_snapshot))
             .route("/v1/intelligence/skills", get(intelligence_skills_handler))
             .route("/v1/intelligence/tiers", get(intelligence_tiers_handler))
             .route("/v1/saas/tiers", get(intelligence_tiers_handler))
@@ -1362,23 +1369,68 @@ async fn cloud_sync(State(svc): State<StandaloneService>) -> ApiReply {
     ok(StatusCode::OK, json!(envelope))
 }
 
+fn require_cloud_manager(state: &mut InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let staff = state.authenticate_bearer_session(headers)?;
+    if !matches!(staff.role, StaffRole::Manager | StaffRole::Owner) {
+        return Err(LocalStoreError::Forbidden("Manager or owner session required").into());
+    }
+    Ok(())
+}
+
+fn authorize_cloud_relay(state: &mut InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let token = headers.get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.trim().is_empty())
+        .map(|(_, token)| token)
+        .ok_or(LocalStoreError::Unauthorized)?;
+    if token.starts_with("cos_sess_") {
+        return require_cloud_manager(state, headers);
+    }
+    let provided: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    if state.cloud_relay_token_digest.as_ref().is_some_and(|expected| bool::from(expected.ct_eq(&provided))) {
+        return Ok(());
+    }
+    Err(LocalStoreError::Unauthorized.into())
+}
+
 async fn cloud_inbound_order(
     State(svc): State<StandaloneService>,
-    Json(relayed): Json<RelayedOnlineOrder>,
+    headers: HeaderMap,
+    body: Result<Json<RelayedOnlineOrder>, JsonRejection>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    authorize_cloud_relay(&mut guard, &headers)?;
+    let Json(relayed) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid inbound order body"))?;
     let InnerState { store, cloud, .. } = &mut *guard;
-    let (order, tickets) = cloud.ingest_relayed_online_order(store, relayed, unix_now())?;
+    let (receipt, deduplicated) = cloud.ingest_relayed_online_order(store, relayed, unix_now())?;
     ok(
-        StatusCode::CREATED,
+        if deduplicated { StatusCode::OK } else { StatusCode::CREATED },
         json!({
-            "order": serialize_order_for_ui(&order),
-            "tickets": tickets,
+            "order": serialize_order_for_ui(&receipt.order),
+            "tickets": receipt.tickets,
+            "deduplicated": deduplicated,
         }),
     )
+}
+
+async fn cloud_apply_menu_snapshot(
+    State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    body: Result<Json<MenuSnapshotPayload>, JsonRejection>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_cloud_manager(&mut guard, &headers)?;
+    guard.cloud.require_addon(SaasAddon::CloudStorageSync, unix_now())?;
+    let Json(snapshot) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid menu snapshot body"))?;
+    let snapshot_id = snapshot.snapshot_id.clone();
+    let issued_at = snapshot.issued_at;
+    let deduplicated = guard.store.apply_menu_snapshot(snapshot)?;
+    ok(StatusCode::OK, json!({
+        "snapshotId": snapshot_id,
+        "issuedAt": issued_at,
+        "deduplicated": deduplicated,
+    }))
 }
 
 async fn list_admin_menu_items(State(svc): State<StandaloneService>) -> ApiReply {
@@ -4462,6 +4514,165 @@ mod tests {
         let (status, body) = test_request(app, "POST", "/v1/auth/pin-login", Some(json!({"pin": pin})), None).await;
         assert_eq!(status, StatusCode::OK);
         body["data"].clone()
+    }
+
+    fn connect_bridge_fixture(svc: &StandaloneService, site_id: Uuid, expires_at: u64) {
+        let mut state = svc.inner.lock().unwrap();
+        let secret = state.saas_signing_secret.clone();
+        let payload = SaasEntitlementPayload {
+            grant_id: "test-bridge".into(),
+            customer_id: "test-customer".into(),
+            site_id,
+            plan_tier: "saas_pro".into(),
+            addons: BTreeSet::from([SaasAddon::CloudStorageSync, SaasAddon::OnlineOrderingBridge]),
+            cloud_endpoint: "https://cloud.example.test".into(),
+            issued_at_unix: 1,
+            expires_at_unix: expires_at,
+            offline_grace_seconds: 0,
+        };
+        let grant = SignedSaasGrant {
+            contract_version: 1,
+            key_id: None,
+            signature_hex: sign_entitlement_payload(&payload, &secret).unwrap(),
+            payload,
+        };
+        state.cloud.connect(grant, site_id, &secret, 1).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloud_relay_requires_authorization_and_persists_first_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let site = Uuid::from_u128(777);
+        let secret = "test-only-hmac-transition-secret";
+        let relay = "test-only-scoped-relay-token";
+        let route = "/v1/cloud/inbound-orders";
+        let svc = StandaloneService::open(&path, site, secret.into()).unwrap();
+        svc.inner.lock().unwrap().cloud_relay_token_digest = None;
+        connect_bridge_fixture(&svc, site, u64::MAX);
+        let app = svc.clone().router();
+        let order = json!({
+            "contractVersion": 1, "externalOrderId": "web-901", "idempotencyKey": "relay-901",
+            "customerName": "Test Customer", "fulfillmentMode": "pickup", "placedAtUnix": 1500,
+            "items": [{"menuItemId": "item-ribeye", "quantity": 2}]
+        });
+        for token in [None, Some("invalid"), Some(relay), Some("cos_sess_unknown")] {
+            let (status, _) = test_request(&app, "POST", route, Some(order.clone()), token).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let staff = test_pin_session(&app, "5678").await;
+        let owner = test_pin_session(&app, "1234").await;
+        let owner_token = owner["token"].as_str().unwrap();
+        let (status, _) = test_request(&app, "POST", route, Some(order.clone()), staff["token"].as_str()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        for items in [
+            json!([]),
+            json!([{"menuItemId": "item-ribeye", "quantity": 0}]),
+            json!([{"menuItemId": "item-ribeye", "quantity": -1}]),
+            json!([{"menuItemId": "item-unknown", "quantity": 1}]),
+            json!([{"menuItemId": "item-ribeye", "quantity": i64::MAX}]),
+        ] {
+            let mut invalid = order.clone();
+            invalid["items"] = items;
+            let (status, _) = test_request(&app, "POST", route, Some(invalid), Some(owner_token)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        let (status, original) = test_request(&app, "POST", route, Some(order.clone()), Some(owner_token)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let original = &original["data"];
+        assert_eq!(original["order"]["id"], "online-web-901");
+        assert_eq!(original["order"]["items"][0]["unitPriceCents"], 4600);
+        assert_eq!(original["tickets"].as_array().unwrap().len(), 1);
+        assert_eq!(original["deduplicated"], false);
+        let mut mismatch = order.clone();
+        mismatch["fulfillmentMode"] = json!("delivery");
+        let (status, _) = test_request(&app, "POST", route, Some(mismatch), Some(owner_token)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        {
+            let mut state = svc.inner.lock().unwrap();
+            let ticket_id = original["tickets"][0]["id"].as_str().unwrap();
+            state.store.bump_ticket(ticket_id).unwrap();
+        }
+        drop(app);
+        drop(svc);
+
+        let reopened = StandaloneService::open(&path, site, secret.into()).unwrap();
+        connect_bridge_fixture(&reopened, site, u64::MAX);
+        reopened.inner.lock().unwrap().cloud_relay_token_digest = Some(Sha256::digest(relay.as_bytes()).into());
+        let app = reopened.clone().router();
+        let (status, retry) = test_request(&app, "POST", route, Some(order.clone()), Some(relay)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry["data"]["deduplicated"], true);
+        assert_eq!(retry["data"]["order"], original["order"]);
+        assert_eq!(retry["data"]["tickets"], original["tickets"]);
+        let mut next = order;
+        next["externalOrderId"] = json!("web-902");
+        next["idempotencyKey"] = json!("relay-902");
+        let (status, _) = test_request(&app, "POST", route, Some(next), Some(relay)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let state = reopened.inner.lock().unwrap();
+        assert_eq!(state.store.list_orders().len(), 2);
+        assert_eq!(state.store.list_tickets(None).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cloud_menu_snapshot_checks_integrity_and_keeps_offline_pos_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("menu.db");
+        let site = Uuid::from_u128(777);
+        let svc = StandaloneService::open(&path, site, "test-only-hmac-transition-secret".into()).unwrap();
+        let app = svc.clone().router();
+        let owner = test_pin_session(&app, "1234").await;
+        let token = owner["token"].as_str();
+        let route = "/v1/menu/snapshot/apply";
+        let snapshot = json!({
+            "contractVersion": 1, "siteId": site, "snapshotId": "menu-first",
+            "issuedAt": 1500, "baseSince": 0,
+            "items": [{"menuItemId": "item-margherita", "name": "Margherita Special",
+                "priceCents": 1350, "station": "hot", "available": true, "revision": 1}],
+            "removedIds": [],
+            "contentSha256": "50ab46fe79a85d7ffea63ca57f19a8793cd9e21250acf7cd91d3d0f2dace6560"
+        });
+        let (status, _) = test_request(&app, "POST", route, Some(snapshot.clone()), token).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        connect_bridge_fixture(&svc, site, u64::MAX);
+        let original_price = svc.inner.lock().unwrap().store.get_menu_item("item-margherita").unwrap().price_cents;
+        for (path, value, expected) in [
+            ("/contentSha256", json!("00".repeat(32)), StatusCode::UNPROCESSABLE_ENTITY),
+            ("/items/0/priceCents", json!(-1), StatusCode::UNPROCESSABLE_ENTITY),
+            ("/siteId", json!(Uuid::nil()), StatusCode::FORBIDDEN),
+        ] {
+            let mut invalid = snapshot.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            let (status, _) = test_request(&app, "POST", route, Some(invalid), token).await;
+            assert_eq!(status, expected);
+            let state = svc.inner.lock().unwrap();
+            assert_eq!(state.store.get_menu_item("item-margherita").unwrap().price_cents, original_price);
+            assert_eq!(state.store.pending_outbox_len(), 0);
+        }
+        for deduplicated in [false, true] {
+            let (status, response) = test_request(&app, "POST", route, Some(snapshot.clone()), token).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response["data"]["deduplicated"], deduplicated);
+        }
+        assert_eq!(svc.inner.lock().unwrap().store.pending_outbox_len(), 1);
+        connect_bridge_fixture(&svc, site, 2);
+        let (status, _) = test_request(&app, "POST", route, Some(snapshot), token).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        let (status, response) = test_request(&app, "POST", "/v1/orders", Some(json!({
+            "orderId": "offline-menu-test", "tableNumber": "T1",
+            "items": [{"menuItemId": "item-margherita", "quantity": 1}]
+        })), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(response["data"]["items"][0]["unitPriceCents"], 1350);
+        drop(app);
+        drop(svc);
+        let reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.get_menu_item("item-margherita").unwrap().price_cents, 1350);
+        assert!(reopened.get_menu_item("item-ribeye").is_some());
+        assert_eq!(reopened.pending_outbox_len(), 2);
     }
 
     #[tokio::test]
