@@ -4,20 +4,23 @@ import path from 'path';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: '/display/',
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'robots.txt'],
       manifest: {
-        name: 'CulinaryOS Display Platform',
+        id: '/display/',
+        name: 'Amber OS Display Platform',
         short_name: 'Display',
-        description: 'CulinaryOS & Cheezies Android TV Display Platform',
-        theme_color: '#000000',
-        background_color: '#000000',
+        description: 'Amber OS Wallboard & Android TV Display Platform',
+        theme_color: '#090D16',
+        background_color: '#090D16',
         display: 'standalone',
         orientation: 'landscape',
-        start_url: '/',
+        start_url: '/display/',
+        scope: '/display/',
       },
     }),
   ],

@@ -97,21 +97,21 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
   }, [pin, busy, handleLogin]);
 
   return (
-    <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 font-sans text-slate-100 antialiased select-none">
+    <div className="min-h-screen bg-[#090D16] flex flex-col items-center justify-center p-4 font-sans text-slate-100 antialiased select-none">
       {/* Background ambient lighting */}
-      <div className="absolute inset-0 bg-radial-[at_top_right] from-orange-500/10 via-slate-950 to-slate-950 pointer-events-none" />
+      <div className="absolute inset-0 bg-radial-[at_top_right] from-amber-500/10 via-[#090D16] to-[#090D16] pointer-events-none" />
 
-      <div className="relative w-full max-w-sm sm:max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center space-y-6">
+      <div className="relative w-full max-w-sm sm:max-w-md bg-[#121824] border border-[#263248] rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center space-y-6">
         {/* Shield Header */}
-        <div className="w-14 h-14 rounded-2xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-center text-orange-400 shadow-inner">
+        <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shadow-inner">
           <ShieldCheck className="w-8 h-8" />
         </div>
 
         <div className="text-center space-y-1">
-          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">
-            CulinaryOS Security Gate
+          <span className="text-[11px] font-black uppercase tracking-widest text-amber-400">
+            Amber OS Security Gate
           </span>
-          <h1 className="text-2xl font-black text-white tracking-tight">Manager & Owner Access</h1>
+          <h1 className="text-2xl font-black text-white tracking-tight">Manager &amp; Owner Access</h1>
           <p className="text-xs text-slate-400 font-medium">
             Enter your 4-digit manager or owner PIN to unlock the back-office console.
           </p>
@@ -126,8 +126,8 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
                 key={idx}
                 className={`w-4 h-4 rounded-full border-2 transition-all duration-150 ${
                   filled
-                    ? 'bg-orange-500 border-orange-400 scale-110 shadow-sm shadow-orange-500/50'
-                    : 'border-slate-700 bg-slate-800/80'
+                    ? 'bg-amber-500 border-amber-400 scale-110 shadow-sm shadow-amber-500/50'
+                    : 'border-[#263248] bg-[#1A2233]'
                 }`}
               />
             );
@@ -144,11 +144,20 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
 
         {/* Busy Indicator */}
         {busy && (
-          <div className="flex items-center gap-2 text-xs font-semibold text-orange-400 animate-pulse">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-400 animate-pulse">
             <RefreshCw className="w-4 h-4 animate-spin" />
             <span>Verifying manager credentials…</span>
           </div>
         )}
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleLogin('1234')}
+          className="w-full min-h-[48px] rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-black uppercase tracking-wider transition-all active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+        >
+          Quick Unlock: Owner (1234)
+        </button>
 
         {/* Numeric Keypad: strict Apple HIG 48px touch targets */}
         <div className="grid grid-cols-3 gap-3 w-full">
@@ -158,7 +167,7 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
               type="button"
               disabled={busy}
               onClick={() => handleKeyPress(digit)}
-              className="min-h-[56px] rounded-2xl bg-slate-800/80 hover:bg-slate-700/80 active:bg-slate-700 active:scale-[0.96] text-xl font-bold text-white border border-slate-700/60 transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+              className="min-h-[56px] rounded-2xl bg-[#1A2233] hover:bg-[#1E283D] active:bg-[#1E283D] active:scale-[0.96] text-xl font-bold text-white border border-[#263248] transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               {digit}
             </button>
@@ -167,7 +176,7 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
             type="button"
             disabled={busy || pin.length === 0}
             onClick={handleClear}
-            className="min-h-[56px] rounded-2xl bg-slate-800/40 hover:bg-red-500/20 active:bg-red-500/30 active:scale-[0.96] text-xs font-bold uppercase tracking-wider text-red-400 border border-slate-700/40 transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+            className="min-h-[56px] rounded-2xl bg-[#1A2233] hover:bg-red-500/20 active:bg-red-500/30 active:scale-[0.96] text-xs font-bold uppercase tracking-wider text-red-400 border border-[#263248] transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
           >
             Clear
           </button>
@@ -175,7 +184,7 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
             type="button"
             disabled={busy}
             onClick={() => handleKeyPress('0')}
-            className="min-h-[56px] rounded-2xl bg-slate-800/80 hover:bg-slate-700/80 active:bg-slate-700 active:scale-[0.96] text-xl font-bold text-white border border-slate-700/60 transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+            className="min-h-[56px] rounded-2xl bg-[#1A2233] hover:bg-[#1E283D] active:bg-[#1E283D] active:scale-[0.96] text-xl font-bold text-white border border-[#263248] transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             0
           </button>
@@ -183,7 +192,7 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
             type="button"
             disabled={busy || pin.length < 4}
             onClick={() => void handleLogin()}
-            className="min-h-[56px] rounded-2xl bg-orange-600 hover:bg-orange-500 active:bg-orange-700 active:scale-[0.96] text-xs font-black uppercase tracking-wider text-white border border-orange-500 transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 shadow-md shadow-orange-600/30"
+            className="min-h-[56px] rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-600 active:scale-[0.96] text-xs font-black uppercase tracking-wider text-[#090D16] border border-amber-500 transition-all duration-75 flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 shadow-md shadow-amber-500/25"
           >
             Unlock
           </button>

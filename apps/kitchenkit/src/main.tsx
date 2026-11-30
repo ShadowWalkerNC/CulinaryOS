@@ -15,10 +15,13 @@ const queryClient = new QueryClient({
   },
 });
 
+const routerBasename =
+  typeof window !== 'undefined' && window.location.pathname.startsWith('/kitchenkit') ? '/kitchenkit' : '/';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={routerBasename}>
         <App />
         <Toaster
           position="top-right"

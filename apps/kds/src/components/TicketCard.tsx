@@ -148,7 +148,7 @@ export function TicketCard({
   }
 
   return (
-    <article className="bg-white border-2 border-slate-300 rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:border-slate-400 hover:shadow-lg">
+    <article className="bg-[#0B0E14] border-2 border-[#475569] text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:border-[#98A6BA] hover:shadow-lg">
       {/* Top accent indicator strip */}
       <div className={`absolute top-0 left-0 right-0 h-1.5 ${topAccentColor}`} />
 
@@ -167,17 +167,17 @@ export function TicketCard({
       <div className="flex justify-between items-start pt-1">
         <div>
           <div className="flex items-center gap-2">
-            <span className="font-black text-base text-foreground uppercase tracking-tight">
+            <span className="font-black text-base text-white uppercase tracking-tight">
               {ticket.tableLabel}
             </span>
             {ticket.stationName && (
-              <span className="text-[10px] font-bold px-2 py-0.5 bg-muted text-muted-foreground border-border rounded uppercase tracking-wider">
+              <span className="text-[10px] font-bold px-2 py-0.5 bg-[#141923] text-slate-200 border border-[#263248] rounded uppercase tracking-wider">
                 {ticket.stationName}
               </span>
             )}
           </div>
           {ticket.seatNumber != null && (
-            <div className="text-[11px] font-medium text-muted-foreground mt-0.5">
+            <div className="text-[11px] font-medium text-slate-300 mt-0.5">
               Seat #{ticket.seatNumber}
             </div>
           )}
@@ -197,7 +197,7 @@ export function TicketCard({
             </CulinaryBadge>
           ) : (
             <CulinaryBadge variant="success" className="flex items-center gap-1 font-bold">
-              <Flame className="w-3.5 h-3.5 text-orange-300" />
+              <Flame className="w-3.5 h-3.5 text-amber-300" />
               <span>FIRED</span>
             </CulinaryBadge>
           )}
@@ -205,11 +205,11 @@ export function TicketCard({
       </div>
 
       {/* Status indicator bar */}
-      <div className="flex items-center justify-between pb-2 border-b border-border text-[10px]">
-        <span className="text-muted-foreground font-mono uppercase">
+      <div className="flex items-center justify-between pb-2 border-b border-[#263248] text-[10px]">
+        <span className="text-slate-300 font-mono uppercase">
           ID: {(ticket.id ?? '').slice(-6).toUpperCase()}
         </span>
-        <span className="font-bold uppercase tracking-wider text-muted-foreground">
+        <span className="font-bold uppercase tracking-wider text-slate-200">
           {STATUS_LABEL[ticket.status] ?? (ticket.status ?? 'PENDING').toUpperCase()}
         </span>
       </div>
@@ -231,8 +231,8 @@ export function TicketCard({
               key={item.id}
               className={`text-xs group relative rounded-xl p-2 transition-all cursor-pointer border ${
                 isCompleted
-                  ? 'bg-slate-100/90 border-slate-200 opacity-60'
-                  : 'bg-white hover:bg-slate-50 border-slate-200 shadow-2xs'
+                  ? 'bg-[#0B0E14] border-[#263248] opacity-60'
+                  : 'bg-[#141923] hover:bg-[#1C2331] border-[#475569] shadow-2xs'
               }`}
               onClick={() => toggleItemComplete(item.id)}
             >
@@ -242,21 +242,21 @@ export function TicketCard({
                   <div
                     className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors mt-0.5 ${
                       isCompleted
-                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : 'border-slate-300 bg-white hover:border-slate-500'
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'border-[#64748B] bg-[#0B0E14] hover:border-amber-400'
                     }`}
                   >
                     {isCompleted && <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />}
                   </div>
 
-                  <span className="font-mono font-black text-xs bg-foreground/5 text-foreground px-1.5 py-0.5 rounded border border-foreground/10 shrink-0">
+                  <span className="font-mono font-black text-xs bg-amber-400/15 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400/30 shrink-0">
                     ×{item.quantity}
                   </span>
 
                   <div className="flex flex-col">
                     {/* Primary Name (Abbreviated or Translated) */}
                     <span
-                      className={`font-black text-sm text-foreground leading-snug tracking-tight ${
+                      className={`font-black text-sm text-white leading-snug tracking-tight ${
                         isCompleted ? 'line-through text-slate-400' : ''
                       }`}
                     >
@@ -328,10 +328,10 @@ export function TicketCard({
 
               {/* Modifiers (Dual-Language & Abbreviated) */}
               {item.modifiers && item.modifiers.length > 0 && (
-                <div className={`pl-8 text-[11px] text-muted-foreground mt-1 font-bold ${isCompleted ? 'line-through text-slate-400' : ''}`}>
+                <div className={`pl-8 text-[11px] text-slate-300 mt-1 font-bold ${isCompleted ? 'line-through text-slate-500' : ''}`}>
                   {translatedMods.join(' · ')}
                   {hasTranslation && (
-                    <span className="block text-[10px] text-zinc-400 italic">
+                    <span className="block text-[10px] text-slate-400 italic">
                       ({item.modifiers.map((m: string) => abbreviateModifier(m)).join(' · ')})
                     </span>
                   )}
@@ -339,8 +339,8 @@ export function TicketCard({
               )}
 
               {item.notes && (
-                <div className="ml-8 mt-1 px-2 py-1 bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold rounded flex items-center gap-1">
-                  <Flag className="w-3 h-3 text-amber-700" />
+                <div className="ml-8 mt-1 px-2 py-1 bg-amber-400/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold rounded flex items-center gap-1">
+                  <Flag className="w-3 h-3 text-amber-300" />
                   <span>{item.notes}</span>
                 </div>
               )}
@@ -358,7 +358,7 @@ export function TicketCard({
       )}
 
       {/* Timer & Aging alert */}
-      <div className="flex justify-between items-center mt-auto pt-3 border-t border-border">
+      <div className="flex justify-between items-center mt-auto pt-3 border-t border-[#263248]">
         <CulinaryBadge variant={timer.badgeVariant}>
           {timer.alertName}
         </CulinaryBadge>
@@ -374,11 +374,11 @@ export function TicketCard({
           onClick={() => onFire(ticket.id)}
           className={`w-full min-h-[64px] sm:min-h-[72px] h-16 sm:h-20 py-3 px-5 rounded-2xl font-black text-sm sm:text-base uppercase tracking-wider transition-all flex items-center justify-center gap-2.5 border-2 active:scale-[0.97] transition-transform duration-75 ease-out shadow-md mt-2 cursor-pointer ${
             isPacingAlert
-              ? 'bg-red-600 hover:bg-red-500 text-white border-red-700 animate-pulse'
-              : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-950'
+              ? 'bg-red-600 hover:bg-red-500 text-white border-red-400 animate-pulse'
+              : 'bg-amber-400 hover:bg-amber-300 text-black border-amber-300'
           }`}
         >
-          <Flame className="w-5 h-5 text-amber-400" />
+          <Flame className={`w-5 h-5 ${isPacingAlert ? 'text-white' : 'text-black'}`} />
           <span>Fire Course {ticket.courseNumber}</span>
         </button>
       ) : (

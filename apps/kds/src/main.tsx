@@ -5,15 +5,19 @@ import { ErrorBoundary } from '@culinaryos/ui';
 import { Station } from './pages/Station';
 import './index.css';
 
+const routerBasename =
+  typeof window !== 'undefined' && window.location.pathname.startsWith('/kds') ? '/kds' : '/';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ErrorBoundary fallbackTitle="CulinaryOS KDS Recovery">
-      <BrowserRouter>
+    <ErrorBoundary fallbackTitle="Amber OS KDS Recovery">
+      <BrowserRouter basename={routerBasename}>
         <Routes>
           {/* Default station — station id from URL param */}
           <Route path="/station/:stationId" element={<Station />} />
-          {/* Redirect root to expo station */}
+          {/* Redirect root and unknown subpaths to expo station */}
           <Route path="/" element={<Navigate to="/station/expo" replace />} />
+          <Route path="*" element={<Navigate to="/station/expo" replace />} />
         </Routes>
       </BrowserRouter>
     </ErrorBoundary>

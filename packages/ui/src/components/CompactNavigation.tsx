@@ -18,15 +18,15 @@ export interface CompactNavigationProps {
 
 const toneClasses: Record<CompactNavigationTone, { rail: string; inactive: string; active: string; trigger: string }> = {
   dark: {
-    rail: 'bg-slate-950/80 border-slate-800',
-    inactive: 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white',
-    active: 'border-orange-500 bg-orange-600 text-white shadow-sm',
-    trigger: 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700',
+    rail: 'bg-[#090D16]/90 border-[#263248]',
+    inactive: 'border-[#263248] bg-[#121824] text-slate-300 hover:bg-[#1A2233] hover:text-white',
+    active: 'border-amber-400 bg-amber-500 text-[#090D16] shadow-sm font-black',
+    trigger: 'border-[#263248] bg-[#121824] text-slate-100 hover:bg-[#1A2233]',
   },
   light: {
     rail: 'bg-slate-100/90 border-slate-200',
     inactive: 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-950',
-    active: 'border-slate-900 bg-slate-900 text-white shadow-sm',
+    active: 'border-amber-500 bg-amber-500 text-[#090D16] shadow-sm font-black',
     trigger: 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100',
   },
 };
@@ -59,7 +59,7 @@ export function CompactNavigation({
 
   const navButtonClass = (item: CompactNavigationItem, compact = false) =>
     cn(
-      'min-h-[48px] rounded-xl border text-xs font-bold transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50',
+      'min-h-[48px] rounded-xl border text-xs font-bold transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50',
       compact ? 'w-full px-4 py-3 text-left flex items-center gap-3' : 'px-3.5 py-2 whitespace-nowrap flex items-center gap-1.5',
       item.id === activeId ? styles.active : styles.inactive,
     );

@@ -75,14 +75,14 @@ export function StaffView() {
   }, [pin, handleLogin]);
 
   return (
-    <div className="flex flex-col items-center justify-center h-full bg-[#f8f9fa] animate-fadeIn p-6">
-      <div className="bg-white border-2 border-[#e5e7eb] rounded-3xl p-8 max-w-md w-full shadow-2xl text-center space-y-6">
+    <div className="flex flex-col items-center justify-center h-full bg-[#090D16] text-slate-100 animate-fadeIn p-6">
+      <div className="bg-[#121824] border border-[#263248] rounded-3xl p-8 max-w-md w-full shadow-2xl text-center space-y-6">
         <div>
-          <span className="font-black text-xs tracking-wider text-[#0f172a] uppercase block">
-            CulinaryOS POS Terminal
+          <span className="font-black text-xs tracking-wider text-amber-400 uppercase block">
+            Amber OS POS Terminal
           </span>
-          <h2 className="text-2xl font-black text-[#1f2937] mt-1">Enter Employee PIN</h2>
-          <p className="text-xs text-[#6b7280] mt-1 font-bold">
+          <h2 className="text-2xl font-black text-white mt-1">Enter Employee PIN</h2>
+          <p className="text-xs text-slate-400 mt-1 font-bold">
             Enter your 4-digit security PIN to unlock the station.
           </p>
         </div>
@@ -93,34 +93,36 @@ export function StaffView() {
             <div
               key={idx}
               className={`w-5 h-5 rounded-full border-2 transition-all ${
-                pin.length > idx ? 'bg-[#0f172a] border-[#0f172a] scale-110 shadow-sm' : 'border-[#cbd5e1] bg-gray-50'
+                pin.length > idx
+                  ? 'bg-amber-500 border-amber-400 scale-110 shadow-sm shadow-amber-500/40'
+                  : 'border-[#263248] bg-[#1A2233]'
               }`}
             />
           ))}
         </div>
 
-        {error && <p className="text-xs font-bold text-red-600 animate-pulse">{error}</p>}
-        {busy && <p className="text-xs font-bold text-slate-700">Verifying credentials…</p>}
+        {error && <p className="text-xs font-bold text-red-400 animate-pulse">{error}</p>}
+        {busy && <p className="text-xs font-bold text-amber-400">Verifying credentials…</p>}
 
-        {/* Fast Helper Demo Buttons */}
+        {/* Fast Helper Demo Buttons — aligned with LocalStore roles (1234 Owner, 5678 Server) */}
         <div className="flex gap-2">
           <Button
             type="button"
             variant="outline"
             onClick={() => void handleLogin('1234')}
-            className="flex-1 bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-800 gap-2"
+            className="flex-1 bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300 gap-2"
           >
-            <UserCheck className="w-4 h-4 text-blue-700" />
-            <span>Server (1234)</span>
+            <ShieldCheck className="w-4 h-4 text-amber-400" />
+            <span>Owner (1234)</span>
           </Button>
           <Button
             type="button"
             variant="outline"
             onClick={() => void handleLogin('5678')}
-            className="flex-1 bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800 gap-2"
+            className="flex-1 bg-[#1A2233] hover:bg-[#1E283D] border-[#263248] text-slate-200 gap-2"
           >
-            <ShieldCheck className="w-4 h-4 text-purple-700" />
-            <span>Manager (5678)</span>
+            <UserCheck className="w-4 h-4 text-emerald-400" />
+            <span>Server (5678)</span>
           </Button>
         </div>
 
@@ -133,7 +135,7 @@ export function StaffView() {
               variant="outline"
               disabled={busy}
               onClick={() => handleKeyPress(num)}
-              className="h-16 rounded-2xl text-2xl font-black"
+              className="h-16 rounded-2xl text-2xl font-black bg-[#1A2233] hover:bg-[#1E283D] border-[#263248] text-white"
             >
               {num}
             </Button>
@@ -143,7 +145,7 @@ export function StaffView() {
             variant="outline"
             onClick={handleClear}
             disabled={busy}
-            className="h-16 rounded-2xl text-xs font-black uppercase text-red-600 hover:text-red-600"
+            className="h-16 rounded-2xl text-xs font-black uppercase bg-[#1A2233] hover:bg-rose-950/60 border-[#263248] text-rose-400 hover:text-rose-300"
           >
             Clear
           </Button>
@@ -152,7 +154,7 @@ export function StaffView() {
             variant="outline"
             disabled={busy}
             onClick={() => handleKeyPress('0')}
-            className="h-16 rounded-2xl text-2xl font-black"
+            className="h-16 rounded-2xl text-2xl font-black bg-[#1A2233] hover:bg-[#1E283D] border-[#263248] text-white"
           >
             0
           </Button>
@@ -161,7 +163,7 @@ export function StaffView() {
             variant="brand"
             disabled={busy || pin.length < 4}
             onClick={() => void handleLogin()}
-            className="h-16 rounded-2xl text-xs font-black uppercase"
+            className="h-16 rounded-2xl text-xs font-black uppercase bg-amber-500 hover:bg-amber-400 border-amber-500 text-[#090D16]"
           >
             Unlock
           </Button>

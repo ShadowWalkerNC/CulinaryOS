@@ -42,6 +42,8 @@ struct InnerState {
     cloud_relay_token_digest: Option<[u8; 32]>,
     pin_throttles: HashMap<String, PinThrottleState>,
     sessions: HashMap<String, StandaloneSession>,
+    ticket_timestamps: HashMap<String, String>,
+    registered_displays: HashMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -214,6 +216,30 @@ fn unix_now() -> u64 {
         .unwrap_or(1_700_000_000)
 }
 
+fn unix_secs_to_iso8601(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let time_of_day = secs % 86_400;
+    let hour = time_of_day / 3_600;
+    let minute = (time_of_day % 3_600) / 60;
+    let second = time_of_day % 60;
+    // Howard Hinnant civil-from-days algorithm in UTC.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn utc_now_iso8601() -> String {
+    unix_secs_to_iso8601(unix_now())
+}
+
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
     let origin = req.headers().get(header::ORIGIN).filter(|origin| {
         origin.to_str().is_ok_and(|origin| {
@@ -292,7 +318,7 @@ fn serialize_order_for_ui(order: &OrderRecord) -> Value {
     })
 }
 
-fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket) -> Value {
+fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &str) -> Value {
     let status_str = match ticket.status {
         TicketStatus::Queued => "queued",
         TicketStatus::Fired => "cooking",
@@ -327,8 +353,8 @@ fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket) -> Value {
         "course_hold_status": "fired",
         "station": ticket.station,
         "status": status_str,
-        "created_at": "2026-11-15T20:00:00Z",
-        "fired_at": "2026-11-15T20:00:00Z",
+        "created_at": timestamp,
+        "fired_at": timestamp,
         "items": items,
         "ticket_items": items,
     })
@@ -358,6 +384,8 @@ impl StandaloneService {
                     .map(|value| Sha256::digest(value.as_bytes()).into()),
                 pin_throttles: HashMap::new(),
                 sessions: HashMap::new(),
+                ticket_timestamps: HashMap::new(),
+                registered_displays: HashMap::new(),
             })),
         })
     }
@@ -460,6 +488,10 @@ impl StandaloneService {
             .route("/v1/ops/waste", get(list_waste_handler).post(quick_waste_handler))
             .route("/v1/displays", get(list_displays_handler))
             .route("/v1/displays/discover", get(discover_displays_handler))
+            .route("/v1/displays/register", post(register_display_native_handler))
+            .route("/v1/displays/session", get(display_session_native_handler))
+            .route("/v1/displays/heartbeat", post(display_heartbeat_native_handler))
+            .route("/v1/displays/projection", get(display_projection_native_handler))
             .route("/v1/displays/pair", post(pair_display_handler))
             .route("/v1/displays/launcher-config", get(launcher_config_native_handler))
             .route("/v1/displays/bump", post(displays_bump_native_handler))
@@ -1165,9 +1197,17 @@ async fn send_order(
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let site_id = guard.store.site_id();
     let tickets = guard.store.send_order_to_kitchen(&id)?;
+    let now_iso = utc_now_iso8601();
     let ui_tickets: Vec<Value> = tickets
         .iter()
-        .map(|t| serialize_ticket_for_ui(site_id, t))
+        .map(|t| {
+            let ts = guard
+                .ticket_timestamps
+                .entry(t.id.clone())
+                .or_insert_with(|| now_iso.clone())
+                .clone();
+            serialize_ticket_for_ui(site_id, t, &ts)
+        })
         .collect();
     ok(StatusCode::OK, json!({ "orderId": id, "tickets": ui_tickets }))
 }
@@ -1181,16 +1221,23 @@ async fn list_tickets(
     State(svc): State<StandaloneService>,
     Query(q): Query<StationQuery>,
 ) -> ApiReply {
-    let guard = svc
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let site_id = guard.store.site_id();
-    let tickets: Vec<Value> = guard
-        .store
-        .list_tickets(q.station.as_deref())
+    let now_iso = utc_now_iso8601();
+    let raw_tickets = guard.store.list_tickets(q.station.as_deref());
+    let tickets: Vec<Value> = raw_tickets
         .iter()
-        .map(|t| serialize_ticket_for_ui(site_id, t))
+        .map(|t| {
+            let ts = guard
+                .ticket_timestamps
+                .entry(t.id.clone())
+                .or_insert_with(|| now_iso.clone())
+                .clone();
+            serialize_ticket_for_ui(site_id, t, &ts)
+        })
         .collect();
     ok(StatusCode::OK, json!(tickets))
 }
@@ -1205,7 +1252,12 @@ async fn bump_ticket(
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let site_id = guard.store.site_id();
     let bumped = guard.store.bump_ticket(&id)?;
-    ok(StatusCode::OK, serialize_ticket_for_ui(site_id, &bumped))
+    let ts = guard
+        .ticket_timestamps
+        .get(&bumped.id)
+        .cloned()
+        .unwrap_or_else(utc_now_iso8601);
+    ok(StatusCode::OK, serialize_ticket_for_ui(site_id, &bumped, &ts))
 }
 
 #[derive(Deserialize)]
@@ -2269,6 +2321,155 @@ async fn discover_displays_handler(State(_svc): State<StandaloneService>) -> Api
             { "id": "lan-disp-2", "name": "Dining Room Board (192.168.1.141)", "screenType": "wallboard" }
         ]
     }))
+}
+
+#[derive(Deserialize)]
+struct DisplaySessionQuery {
+    token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DisplayProjectionQuery {
+    mode: Option<String>,
+    view: Option<String>,
+    brand: Option<String>,
+}
+
+fn generate_six_digit_code() -> String {
+    let mut buf = [0u8; 4];
+    if getrandom::fill(&mut buf).is_ok() {
+        let val = 100_000 + (u32::from_le_bytes(buf) % 900_000);
+        return format!("{val:06}");
+    }
+    let fallback = (unix_now() % 900_000) + 100_000;
+    format!("{fallback:06}")
+}
+
+async fn register_display_native_handler(
+    State(svc): State<StandaloneService>,
+    body: Option<Json<Value>>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    if guard.registered_displays.len() >= 256 {
+        guard.registered_displays.clear();
+    }
+    let device_id = format!("disp-reg-{}", Uuid::new_v4().as_simple());
+    let device_token = opaque_token("cos_disp_")?;
+    let pairing_code = generate_six_digit_code();
+    let hardware_model = body
+        .as_ref()
+        .and_then(|b| b.get("hardwareModel").and_then(Value::as_str))
+        .unwrap_or("Local Display")
+        .to_owned();
+    let record = json!({
+        "deviceId": device_id,
+        "deviceToken": device_token,
+        "pairingCode": pairing_code,
+        "hardwareModel": hardware_model,
+        "isPaired": false,
+        "assignedMode": "kitchen",
+        "assignedView": "all",
+        "configuration": { "brand": "amberos" },
+        "registeredAt": utc_now_iso8601(),
+    });
+    guard.registered_displays.insert(device_token, record.clone());
+    ok(StatusCode::OK, json!({ "ok": true, "data": record }))
+}
+
+async fn display_session_native_handler(
+    State(svc): State<StandaloneService>,
+    Query(q): Query<DisplaySessionQuery>,
+) -> ApiReply {
+    let token = q
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or(LocalStoreError::InvalidInput("Display token required"))?;
+    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut session = guard
+        .registered_displays
+        .get(token)
+        .cloned()
+        .ok_or(LocalStoreError::NotFound("Display session not found"))?;
+    if let Some(code) = session.get("pairingCode").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(paired) = guard.store.list_displays().into_iter().find(|d| d.pairing_code == code && d.is_paired) {
+            if let Some(obj) = session.as_object_mut() {
+                obj.insert("isPaired".to_string(), json!(true));
+                obj.insert("deviceName".to_string(), json!(paired.name));
+                obj.insert("screenType".to_string(), json!(paired.screen_type));
+            }
+        }
+    }
+    ok(StatusCode::OK, json!({ "ok": true, "data": session }))
+}
+
+async fn display_heartbeat_native_handler(
+    State(svc): State<StandaloneService>,
+    Json(body): Json<Value>,
+) -> ApiReply {
+    let token = body
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let now_iso = utc_now_iso8601();
+    if !token.is_empty() {
+        if let Ok(mut guard) = svc.inner.lock() {
+            if let Some(entry) = guard.registered_displays.get_mut(&token) {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("lastSeenAt".to_string(), json!(now_iso));
+                }
+            }
+        }
+    }
+    ok(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "data": {
+                "remoteCommand": null,
+                "timestamp": now_iso,
+            }
+        }),
+    )
+}
+
+async fn display_projection_native_handler(
+    State(svc): State<StandaloneService>,
+    Query(q): Query<DisplayProjectionQuery>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let site_id = guard.store.site_id();
+    let now_iso = utc_now_iso8601();
+    let station_filter = q.view.as_deref().filter(|v| !v.is_empty() && *v != "all" && *v != "expo");
+    let raw_tickets = guard.store.list_tickets(station_filter);
+    let tickets: Vec<Value> = raw_tickets
+        .iter()
+        .map(|t| {
+            let ts = guard
+                .ticket_timestamps
+                .entry(t.id.clone())
+                .or_insert_with(|| now_iso.clone())
+                .clone();
+            serialize_ticket_for_ui(site_id, t, &ts)
+        })
+        .collect();
+    let menu = guard.store.list_menu();
+    ok(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "data": {
+                "mode": q.mode.unwrap_or_else(|| "kitchen".to_string()),
+                "view": q.view.unwrap_or_else(|| "all".to_string()),
+                "brand": q.brand.unwrap_or_else(|| "amberos".to_string()),
+                "tickets": tickets,
+                "menu": menu,
+                "updatedAt": now_iso,
+            }
+        }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -3664,23 +3865,29 @@ async fn interagency_revoke_native_handler(AxumPath(id): AxumPath<String>) -> Ap
 }
 
 const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CulinaryOS Restaurant Workstation</title>
+  <title>Amber OS — Restaurant Workstation</title>
   <style>
+    /* Amber OS Design System Tokens (docs/design/amber-os/tokens.json dark theme) */
     :root {
-      --bg-0: #090b0e;
-      --bg-1: #12151b;
-      --bg-2: #181c24;
-      --border: #252b37;
-      --border-light: #333b4b;
-      --accent: #ff6b35;
-      --accent-hover: #e85d2a;
-      --emerald: #10b981;
-      --text: #f8fafc;
-      --muted: #94a3b8;
+      --canvas: #090D16;
+      --surface: #121824;
+      --surface-subtle: #1A2233;
+      --surface-elevated: #1E283D;
+      --text-primary: #F8FAFC;
+      --text-secondary: #CBD5E1;
+      --text-muted: #94A3B8;
+      --accent-primary: #F59E0B;
+      --accent-primary-text: #090D16;
+      --accent-interactive: #FBBF24;
+      --status-success: #10B981;
+      --status-danger: #F87171;
+      --border-subtle: #263248;
+      --border-strong: #64748B;
+      --rail-width: 228px;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -3689,209 +3896,362 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: var(--bg-0);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--canvas);
+      color: var(--text-primary);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       user-select: none;
     }
-    header {
-      height: 60px;
-      background: var(--bg-1);
-      border-bottom: 1px solid var(--border);
-      padding: 0 16px;
+    .shell {
+      display: flex;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--canvas);
+    }
+    aside.icon-rail {
+      width: var(--rail-width);
+      flex: 0 0 var(--rail-width);
+      height: 100vh;
+      background: var(--surface);
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      padding: 10px;
+      gap: 8px;
+      z-index: 100;
+      transition: width 150ms ease, flex-basis 150ms ease;
+    }
+    aside.icon-rail.collapsed {
+      width: 68px;
+      flex-basis: 68px;
+      padding: 10px 8px;
+    }
+    .rail-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      z-index: 100;
-    }
-    .brand-section {
-      display: flex;
-      align-items: center;
-      gap: 12px;
+      gap: 8px;
+      min-height: 48px;
       flex-shrink: 0;
     }
+    .brand-link {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
     .brand-mark {
-      width: 38px;
-      height: 38px;
-      border-radius: 8px;
-      background: var(--accent);
-      color: #fff;
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: var(--canvas);
+      border: 1px solid var(--border-strong);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: 900;
-      font-size: 18px;
-      box-shadow: 0 2px 8px rgba(255,107,53,0.3);
+      flex-shrink: 0;
     }
     .venue-info {
       display: flex;
       flex-direction: column;
+      min-width: 0;
     }
-    .venue-name {
+    .brand-title {
       font-weight: 800;
       font-size: 13px;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      color: var(--text-primary);
       line-height: 1.2;
     }
-    .venue-meta {
+    .venue-name {
+      font-weight: 600;
       font-size: 11px;
-      color: var(--muted);
-      font-family: monospace;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.3;
+    }
+    .venue-meta {
+      font-size: 10px;
+      color: var(--status-success);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      margin-top: 1px;
     }
     .pulse-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: var(--emerald);
-      box-shadow: 0 0 8px var(--emerald);
+      background: var(--status-success);
+      box-shadow: 0 0 8px var(--status-success);
+      flex-shrink: 0;
+    }
+    .rail-toggle-btn {
+      appearance: none;
+      width: 40px;
+      height: 48px;
+      min-width: 40px;
+      min-height: 48px;
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 75ms ease-out, background-color 100ms ease, border-color 100ms ease;
+    }
+    .rail-toggle-btn:hover { background: var(--surface-elevated); border-color: var(--border-strong); color: var(--text-primary); }
+    .rail-toggle-btn:active { transform: scale(0.97); }
+    .rail-toggle-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+    aside.icon-rail.collapsed .venue-info,
+    aside.icon-rail.collapsed .brand-link {
+      display: none;
+    }
+    aside.icon-rail.collapsed .rail-header {
+      justify-content: center;
+    }
+    aside.icon-rail.collapsed .rail-toggle-btn {
+      width: 48px;
+      min-width: 48px;
+    }
+    .rail-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      scrollbar-width: thin;
+    }
+    .section-kicker {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 4px 6px 2px;
     }
     nav.surface-nav {
       display: flex;
-      align-items: center;
-      gap: 4px;
-      background: var(--bg-2);
-      padding: 4px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
+      flex-direction: column;
+      gap: 6px;
     }
-    .nav-btn {
+    .rail-btn {
       appearance: none;
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      padding: 8px 14px;
-      font-size: 12px;
-      font-weight: 700;
-      border-radius: 6px;
+      width: 100%;
+      min-height: 48px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
       cursor: pointer;
       display: flex;
       align-items: center;
-      gap: 6px;
-      transition: all 0.15s ease;
-      min-height: 36px;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      transition: transform 75ms ease-out, background-color 100ms ease, color 100ms ease, border-color 100ms ease;
     }
-    .nav-btn:hover {
-      color: var(--text);
-      background: rgba(255,255,255,0.05);
+    .rail-btn:hover {
+      background: var(--surface-elevated);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .rail-btn:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+    .rail-btn:active {
+      transform: scale(0.97);
     }
     .nav-btn.active {
-      color: #fff;
-      background: var(--accent);
-      box-shadow: 0 2px 6px rgba(255,107,53,0.35);
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      border-color: var(--accent-primary);
+      font-weight: 800;
     }
-    .shortcut-badge {
-      font-size: 9px;
-      font-family: monospace;
-      padding: 2px 5px;
-      border-radius: 4px;
-      background: rgba(0,0,0,0.3);
-      border: 1px solid rgba(255,255,255,0.1);
-    }
-    .actions-section {
+    .rail-btn-main {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .rail-btn-main svg {
+      width: 18px;
+      height: 18px;
       flex-shrink: 0;
     }
-    .tool-btn {
-      appearance: none;
-      border: 1px solid var(--border);
-      background: var(--bg-2);
-      color: var(--text);
-      padding: 8px 12px;
-      font-size: 11px;
+    .nav-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .shortcut-badge {
+      font-size: 10px;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-weight: 700;
-      border-radius: 6px;
-      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(9, 13, 22, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: inherit;
+      flex-shrink: 0;
+    }
+    .nav-btn.active .shortcut-badge {
+      background: rgba(9, 13, 22, 0.16);
+      border-color: rgba(9, 13, 22, 0.32);
+      color: var(--accent-primary-text);
+    }
+    .cmd-btn {
+      background: var(--canvas);
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .rail-footer {
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 8px;
       display: flex;
-      align-items: center;
+      flex-direction: column;
       gap: 6px;
-      min-height: 36px;
-      transition: all 0.15s ease;
-    }
-    .tool-btn:hover {
-      background: var(--border);
-      border-color: var(--border-light);
-    }
-    .tool-btn:active {
-      transform: scale(0.97);
+      flex-shrink: 0;
     }
     .staff-badge {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 10px;
-      border-radius: 6px;
-      background: #0f172a;
-      border: 1px solid #1e293b;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--canvas);
+      border: 1px solid var(--border-subtle);
       font-size: 11px;
       font-weight: 700;
-      color: #cbd5e1;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    aside.icon-rail.collapsed .nav-label,
+    aside.icon-rail.collapsed .shortcut-badge,
+    aside.icon-rail.collapsed .section-kicker,
+    aside.icon-rail.collapsed .staff-text {
+      display: none;
+    }
+    aside.icon-rail.collapsed .rail-btn {
+      justify-content: center;
+      padding: 0;
+    }
+    aside.icon-rail.collapsed .rail-btn-main {
+      justify-content: center;
+      flex: 0 0 auto;
+    }
+    aside.icon-rail.collapsed .staff-badge {
+      justify-content: center;
+      padding: 8px 0;
     }
     main.viewport {
-      width: 100%;
-      height: calc(100vh - 60px);
+      flex: 1;
+      min-width: 0;
+      height: 100vh;
       position: relative;
+      background: var(--canvas);
     }
     iframe#surface-frame {
       width: 100%;
       height: 100%;
       border: none;
       display: block;
-      background: #000;
+      background: var(--canvas);
     }
-    /* Modal Styles */
     .modal-overlay {
       position: fixed;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0,0,0,0.75);
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
       backdrop-filter: blur(4px);
       display: none;
       align-items: center;
       justify-content: center;
       z-index: 1000;
+      padding: 16px;
     }
     .modal-content {
-      background: var(--bg-1);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      width: 90%;
-      max-width: 580px;
-      box-shadow: 0 16px 40px rgba(0,0,0,0.6);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 560px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72);
       overflow: hidden;
     }
     .modal-header {
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--border);
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-subtle);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
     }
     .modal-header h3 {
       margin: 0;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.05em;
+      color: var(--text-primary);
     }
     .modal-body {
-      padding: 20px;
+      padding: 18px;
       max-height: 70vh;
       overflow-y: auto;
     }
     .modal-footer {
-      padding: 14px 20px;
-      border-top: 1px solid var(--border);
+      padding: 12px 18px;
+      border-top: 1px solid var(--border-subtle);
       display: flex;
       justify-content: flex-end;
       gap: 10px;
-      background: var(--bg-2);
+      background: var(--surface-subtle);
     }
+    .tool-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+      padding: 0 14px;
+      font-size: 12px;
+      font-weight: 700;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 48px;
+      transition: transform 75ms ease-out, background-color 100ms ease;
+    }
+    .tool-btn:hover { background: var(--surface-elevated); }
+    .tool-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+    .tool-btn:active { transform: scale(0.97); }
+    .tool-btn-primary {
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      border-color: var(--accent-primary);
+      font-weight: 800;
+    }
+    .tool-btn-primary:hover { background: var(--accent-interactive); }
     .report-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -3899,112 +4259,240 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       margin-bottom: 16px;
     }
     .report-card {
-      background: var(--bg-0);
-      border: 1px solid var(--border);
-      border-radius: 8px;
+      background: var(--canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
       padding: 12px;
     }
-    .report-card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-    .report-card .value { font-size: 20px; font-weight: 900; margin-top: 4px; font-family: monospace; }
+    .report-card .label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; }
+    .report-card .value { font-size: 20px; font-weight: 900; margin-top: 4px; font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .cmd-input {
+      width: 100%;
+      min-height: 48px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--canvas);
+      color: var(--text-primary);
+      font-size: 14px;
+      margin-bottom: 12px;
+    }
+    .cmd-input:focus { outline: 2px solid var(--accent-primary); border-color: transparent; }
+    .cmd-list { display: flex; flex-direction: column; gap: 6px; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand-section">
-      <div class="brand-mark">C</div>
-      <div class="venue-info">
-        <span class="venue-name" id="display-venue-name">CulinaryOS</span>
-        <span class="venue-meta">
-          <span class="pulse-dot"></span>
-          <span>STANDALONE 127.0.0.1:3000</span>
+  <div class="shell">
+    <aside class="icon-rail" id="amber-rail" aria-label="Amber OS Navigation Rail">
+      <div class="rail-header">
+        <div class="brand-link">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
+              <circle cx="16" cy="16" r="11" stroke="#F59E0B" stroke-width="2.5" />
+              <path d="M16 9C18.5 12.2 20 14.5 20 17.2C20 19.8 18.2 22 16 22C13.8 22 12 19.8 12 17.2C12 14.5 13.5 12.2 16 9Z" fill="#F59E0B" />
+              <circle cx="16" cy="17.5" r="2.2" fill="#090D16" />
+            </svg>
+          </div>
+          <div class="venue-info">
+            <span class="brand-title">Amber OS</span>
+            <span class="venue-name" id="display-venue-name">Local Workstation</span>
+            <span class="venue-meta">
+              <span class="pulse-dot"></span>
+              <span>127.0.0.1:3000</span>
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rail-toggle-btn"
+          id="rail-toggle-btn"
+          onclick="toggleRail()"
+          title="Collapse / Expand Navigation Rail"
+          aria-label="Toggle navigation rail"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M9 3v18" />
+          </svg>
+        </button>
+      </div>
+
+      <button type="button" class="rail-btn cmd-btn" id="cmd-palette-btn" onclick="openCommandPalette()" title="Quick Switch (Ctrl+K)">
+        <span class="rail-btn-main">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <span class="nav-label">Command</span>
         </span>
+        <span class="shortcut-badge">Ctrl+K</span>
+      </button>
+
+      <div class="rail-scroll">
+        <div class="section-kicker">Workspaces</div>
+        <nav class="surface-nav" aria-label="Primary surfaces">
+          <button type="button" class="rail-btn nav-btn active" onclick="switchSurface('/pos/', this)" title="POS Terminal (F1)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="14" rx="2" />
+                <path d="M8 21h8M12 18v3" />
+              </svg>
+              <span class="nav-label">POS Terminal</span>
+            </span>
+            <span class="shortcut-badge">F1</span>
+          </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/kds/station/expo', this)" title="Kitchen KDS (F2)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+              </svg>
+              <span class="nav-label">Kitchen KDS</span>
+            </span>
+            <span class="shortcut-badge">F2</span>
+          </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/admin/', this)" title="Back-Office (F3)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 3v18h18" />
+                <path d="M18 17V9M13 17V5M8 17v-3" />
+              </svg>
+              <span class="nav-label">Back-Office</span>
+            </span>
+            <span class="shortcut-badge">F3</span>
+          </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/kitchenkit/', this)" title="Prep & Ratio (F4)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z" />
+                <line x1="6" y1="17" x2="18" y2="17" />
+              </svg>
+              <span class="nav-label">Prep &amp; Ratio</span>
+            </span>
+            <span class="shortcut-badge">F4</span>
+          </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/menu/demo', this)" title="Storefront (F5)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7" />
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                <path d="M2 7h20v3a2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2Z" />
+              </svg>
+              <span class="nav-label">Storefront</span>
+            </span>
+            <span class="shortcut-badge">F5</span>
+          </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/display/', this)" title="Wallboard (F6)">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+              <span class="nav-label">Wallboard</span>
+            </span>
+            <span class="shortcut-badge">F6</span>
+          </button>
+        </nav>
+
+        <div class="section-kicker">Station Tools</div>
+        <button type="button" class="rail-btn" onclick="kickDrawer()" title="Open Cash Drawer (F8)">
+          <span class="rail-btn-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M3 14h18M10 17h4" />
+            </svg>
+            <span class="nav-label">Open Drawer</span>
+          </span>
+          <span class="shortcut-badge">F8</span>
+        </button>
+        <button type="button" class="rail-btn" onclick="openZReport()" title="EOD Z-Report Summary (F9)">
+          <span class="rail-btn-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" />
+              <path d="M8 7h8M8 11h8M8 15h5" />
+            </svg>
+            <span class="nav-label">Z-Report</span>
+          </span>
+          <span class="shortcut-badge">F9</span>
+        </button>
+        <button type="button" class="rail-btn" onclick="openPairingModal()" title="Mobile QR Pairing (F10)">
+          <span class="rail-btn-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="5" height="5" x="3" y="3" rx="1" />
+              <rect width="5" height="5" x="16" y="3" rx="1" />
+              <rect width="5" height="5" x="3" y="16" rx="1" />
+              <path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1" />
+            </svg>
+            <span class="nav-label">Pair Mobile</span>
+          </span>
+          <span class="shortcut-badge">F10</span>
+        </button>
+        <button type="button" class="rail-btn" onclick="toggleKiosk()" title="Toggle Fullscreen (F11)">
+          <span class="rail-btn-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+            </svg>
+            <span class="nav-label" id="kiosk-label">Fullscreen</span>
+          </span>
+          <span class="shortcut-badge">F11</span>
+        </button>
+      </div>
+
+      <div class="rail-footer">
+        <div class="staff-badge" title="Local Embedded SQLite Database">
+          <span class="pulse-dot"></span>
+          <span class="staff-text" id="staff-display">Local DB · Owner #1234</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="viewport">
+      <iframe id="surface-frame" src="/pos/" title="Amber OS Workspace Surface"></iframe>
+    </main>
+  </div>
+
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div class="modal-overlay" id="cmd-modal" role="dialog" aria-modal="true" aria-label="Amber OS Command Switcher">
+    <div class="modal-content" style="max-width:480px;">
+      <div class="modal-header">
+        <h3>Amber OS Quick Switch</h3>
+        <button type="button" class="tool-btn" onclick="closeCommandPalette()">Close</button>
+      </div>
+      <div class="modal-body">
+        <input id="cmd-filter-input" class="cmd-input" type="text" placeholder="Type workspace or tool (POS, KDS, Z-Report...)" oninput="filterCommands(this.value)" />
+        <div class="cmd-list" id="cmd-results"></div>
       </div>
     </div>
-
-    <nav class="surface-nav">
-      <button class="nav-btn active" onclick="switchSurface('/pos/', this)">
-        <span>POS Terminal</span>
-        <span class="shortcut-badge">F1</span>
-      </button>
-      <button class="nav-btn" onclick="switchSurface('/kds/', this)">
-        <span>Kitchen KDS</span>
-        <span class="shortcut-badge">F2</span>
-      </button>
-      <button class="nav-btn" onclick="switchSurface('/admin/', this)">
-        <span>Back-Office</span>
-        <span class="shortcut-badge">F3</span>
-      </button>
-      <button class="nav-btn" onclick="switchSurface('/kitchenkit/', this)">
-        <span>Prep & Ratio</span>
-        <span class="shortcut-badge">F4</span>
-      </button>
-      <button class="nav-btn" onclick="switchSurface('/menu/', this)">
-        <span>Storefront</span>
-        <span class="shortcut-badge">F5</span>
-      </button>
-      <button class="nav-btn" onclick="switchSurface('/display/', this)">
-        <span>Wallboard</span>
-        <span class="shortcut-badge">F6</span>
-      </button>
-    </nav>
-
-    <div class="actions-section">
-      <button class="tool-btn" onclick="kickDrawer()" title="Kick Cash Drawer (F8)">
-        <span>Open Drawer</span>
-        <span class="shortcut-badge">F8</span>
-      </button>
-      <button class="tool-btn" onclick="openZReport()" title="EOD Z-Report Summary (F9)">
-        <span>Z-Report</span>
-        <span class="shortcut-badge">F9</span>
-      </button>
-      <button class="tool-btn" onclick="openPairingModal()" title="Mobile QR Pairing (F10)">
-        <span>Pair Mobile</span>
-        <span class="shortcut-badge">F10</span>
-      </button>
-      <div class="staff-badge">
-        <span style="color:var(--emerald);">●</span>
-        <span id="staff-display">Manager #1234</span>
-      </div>
-      <button class="tool-btn" onclick="toggleKiosk()" title="Toggle Fullscreen (F11)">
-        <span id="kiosk-label">Fullscreen</span>
-      </button>
-    </div>
-  </header>
-
-  <main class="viewport">
-    <iframe id="surface-frame" src="/pos/" title="CulinaryOS Surface"></iframe>
-  </main>
+  </div>
 
   <!-- Z-Report Modal -->
-  <div class="modal-overlay" id="z-report-modal">
+  <div class="modal-overlay" id="z-report-modal" role="dialog" aria-modal="true" aria-label="End of Day Z-Report">
     <div class="modal-content">
       <div class="modal-header">
         <h3>End of Day Z-Report Summary</h3>
-        <button class="tool-btn" onclick="closeZReportModal()">Close</button>
+        <button type="button" class="tool-btn" onclick="closeZReportModal()">Close</button>
       </div>
       <div class="modal-body" id="z-report-body">
-        <div style="text-align:center;padding:24px;color:var(--muted);">Loading Z-Report from Local Embedded Engine...</div>
+        <div style="text-align:center;padding:24px;color:var(--text-muted);">Loading Z-Report from Local Embedded Engine...</div>
       </div>
       <div class="modal-footer">
-        <button class="tool-btn" onclick="printZReport()">Print Receipt</button>
-        <button class="tool-btn" style="background:var(--accent);color:#fff;border:none;" onclick="closeShift()">Close Day &amp; Archive</button>
+        <button type="button" class="tool-btn" onclick="printZReport()">Print Receipt</button>
+        <button type="button" class="tool-btn tool-btn-primary" onclick="closeShift()">Close Day &amp; Archive</button>
       </div>
     </div>
   </div>
 
   <!-- Mobile Pairing Modal -->
-  <div class="modal-overlay" id="pairing-modal">
+  <div class="modal-overlay" id="pairing-modal" role="dialog" aria-modal="true" aria-label="Mobile QR Pairing">
     <div class="modal-content" style="max-width:440px;text-align:center;">
       <div class="modal-header">
         <h3>Mobile &amp; Handheld QR Pairing</h3>
-        <button class="tool-btn" onclick="closePairingModal()">Close</button>
+        <button type="button" class="tool-btn" onclick="closePairingModal()">Close</button>
       </div>
       <div class="modal-body">
-        <p style="font-size:13px;color:var(--muted);margin-top:0;">Scan with CulinaryOS Handheld or mobile camera on the local network:</p>
-        <div style="background:#fff;padding:20px;border-radius:8px;display:inline-block;margin:12px 0;">
+        <p style="font-size:13px;color:var(--text-muted);margin-top:0;">Scan with Amber OS Handheld or mobile browser on the local network:</p>
+        <div style="background:#fff;padding:20px;border-radius:10px;display:inline-block;margin:12px 0;">
           <svg width="180" height="180" viewBox="0 0 100 100" style="display:block;">
             <rect width="100" height="100" fill="#fff" />
-            <!-- Simplified QR locator pattern -->
             <rect x="10" y="10" width="25" height="25" fill="#000" />
             <rect x="15" y="15" width="15" height="15" fill="#fff" />
             <rect x="18" y="18" width="9" height="9" fill="#000" />
@@ -4020,23 +4508,109 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             <rect x="78" y="75" width="12" height="15" fill="#000" />
           </svg>
         </div>
-        <div style="font-family:monospace;font-size:12px;color:var(--text);margin-top:8px;">
-          Direct Link: <span style="color:var(--accent);">http://localhost:3000/pos/</span>
+        <div style="font-family:'JetBrains Mono', monospace;font-size:12px;color:var(--text-primary);margin-top:8px;">
+          Direct Link: <span id="direct-link-url" style="color:var(--accent-interactive);"></span>
         </div>
       </div>
       <div class="modal-footer" style="justify-content:center;">
-        <button class="tool-btn" onclick="closePairingModal()">Done</button>
+        <button type="button" class="tool-btn tool-btn-primary" onclick="closePairingModal()">Done</button>
       </div>
     </div>
   </div>
 
   <script>
     const frame = document.getElementById('surface-frame');
+    const rail = document.getElementById('amber-rail');
+    const directUrlEl = document.getElementById('direct-link-url');
+    if (directUrlEl) {
+      directUrlEl.textContent = window.location.origin + '/pos/';
+    }
+
+    const SURFACE_BY_APP_ID = {
+      pos: { url: '/pos/', index: 0 },
+      kds: { url: '/kds/station/expo', index: 1 },
+      admin: { url: '/admin/', index: 2 },
+      kitchenkit: { url: '/kitchenkit/', index: 3 },
+      web: { url: '/menu/demo', index: 4 },
+      recipeos: { url: '/display/', index: 5 },
+      ops: { url: '/ops/', index: -1 },
+    };
+
+    const COMMAND_ITEMS = [
+      { label: 'POS Terminal (F1)', run: () => switchSurface('/pos/', document.querySelectorAll('.nav-btn')[0]) },
+      { label: 'Kitchen KDS Expo (F2)', run: () => switchSurface('/kds/station/expo', document.querySelectorAll('.nav-btn')[1]) },
+      { label: 'Back-Office Admin (F3)', run: () => switchSurface('/admin/', document.querySelectorAll('.nav-btn')[2]) },
+      { label: 'Prep & Ratio KitchenKit (F4)', run: () => switchSurface('/kitchenkit/', document.querySelectorAll('.nav-btn')[3]) },
+      { label: 'Guest Storefront (F5)', run: () => switchSurface('/menu/demo', document.querySelectorAll('.nav-btn')[4]) },
+      { label: 'TV Wallboard Display (F6)', run: () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[5]) },
+      { label: 'Open Cash Drawer (F8)', run: () => kickDrawer() },
+      { label: 'End of Day Z-Report (F9)', run: () => openZReport() },
+      { label: 'Pair Handheld / QR (F10)', run: () => openPairingModal() },
+      { label: 'Toggle Fullscreen (F11)', run: () => toggleKiosk() },
+    ];
+
+    (function initRailState() {
+      try {
+        const saved = localStorage.getItem('amber_os_rail_collapsed');
+        if (saved === 'true' || (saved === null && window.innerWidth < 1024)) {
+          rail.classList.add('collapsed');
+        }
+      } catch {}
+    })();
+
+    function toggleRail() {
+      rail.classList.toggle('collapsed');
+      try {
+        localStorage.setItem('amber_os_rail_collapsed', String(rail.classList.contains('collapsed')));
+      } catch {}
+    }
 
     function switchSurface(url, btn) {
       frame.src = url;
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
+    }
+
+    window.addEventListener('message', event => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (data && data.type === 'amberos:switch-surface') {
+        const entry = SURFACE_BY_APP_ID[data.appId];
+        if (entry) {
+          const btn = entry.index >= 0 ? document.querySelectorAll('.nav-btn')[entry.index] : null;
+          switchSurface(entry.url, btn);
+        }
+      }
+    });
+
+    function openCommandPalette() {
+      const modal = document.getElementById('cmd-modal');
+      const input = document.getElementById('cmd-filter-input');
+      modal.style.display = 'flex';
+      input.value = '';
+      filterCommands('');
+      setTimeout(() => input.focus(), 20);
+    }
+
+    function closeCommandPalette() {
+      document.getElementById('cmd-modal').style.display = 'none';
+    }
+
+    function filterCommands(query) {
+      const container = document.getElementById('cmd-results');
+      const q = (query || '').trim().toLowerCase();
+      container.innerHTML = '';
+      COMMAND_ITEMS.filter(item => !q || item.label.toLowerCase().includes(q)).forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rail-btn';
+        btn.textContent = item.label;
+        btn.onclick = () => {
+          closeCommandPalette();
+          item.run();
+        };
+        container.appendChild(btn);
+      });
     }
 
     async function kickDrawer() {
@@ -4063,7 +4637,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
           <div class="report-grid">
             <div class="report-card">
               <div class="label">Gross Sales</div>
-              <div class="value" style="color:var(--emerald);">${fmt(r.grossSalesCents)}</div>
+              <div class="value" style="color:var(--status-success);">${fmt(r.grossSalesCents)}</div>
             </div>
             <div class="report-card">
               <div class="label">Net Sales</div>
@@ -4075,7 +4649,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             </div>
             <div class="report-card">
               <div class="label">Tip Pool (FLSA Guarded)</div>
-              <div class="value" style="color:var(--accent);">${fmt(r.tipPoolCents)}</div>
+              <div class="value" style="color:var(--accent-interactive);">${fmt(r.tipPoolCents)}</div>
             </div>
             <div class="report-card">
               <div class="label">Cash in Drawer</div>
@@ -4083,16 +4657,16 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             </div>
             <div class="report-card">
               <div class="label">Cash Variance</div>
-              <div class="value" style="color:${(r.cashVarianceCents || 0) < 0 ? '#ef4444' : 'var(--emerald)'};">${fmt(r.cashVarianceCents)}</div>
+              <div class="value" style="color:${(r.cashVarianceCents || 0) < 0 ? 'var(--status-danger)' : 'var(--status-success)'};">${fmt(r.cashVarianceCents)}</div>
             </div>
           </div>
-          <div style="font-size:11px;color:var(--muted);font-family:monospace;">
+          <div style="font-size:11px;color:var(--text-muted);font-family:'JetBrains Mono', monospace;">
             <div>Orders Closed: ${r.orderCount || 0} | Voids: ${r.voidsCount || 0}</div>
             <div>Generated: ${new Date().toLocaleTimeString()} · Local Store Verified</div>
           </div>
         `;
       } catch (e) {
-        body.innerHTML = '<div style="color:#ef4444;">Error fetching Z-report: ' + e.message + '</div>';
+        body.innerHTML = '<div style="color:var(--status-danger);">Error fetching Z-report: ' + e.message + '</div>';
       }
     }
 
@@ -4181,14 +4755,26 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       }
     }
 
-    // Keyboard shortcuts handler (F1..F11)
     window.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        const modal = document.getElementById('cmd-modal');
+        if (modal.style.display === 'flex') closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closeCommandPalette();
+        closeZReportModal();
+        closePairingModal();
+        return;
+      }
       const map = {
         'F1': () => switchSurface('/pos/', document.querySelectorAll('.nav-btn')[0]),
-        'F2': () => switchSurface('/kds/', document.querySelectorAll('.nav-btn')[1]),
+        'F2': () => switchSurface('/kds/station/expo', document.querySelectorAll('.nav-btn')[1]),
         'F3': () => switchSurface('/admin/', document.querySelectorAll('.nav-btn')[2]),
         'F4': () => switchSurface('/kitchenkit/', document.querySelectorAll('.nav-btn')[3]),
-        'F5': () => switchSurface('/menu/', document.querySelectorAll('.nav-btn')[4]),
+        'F5': () => switchSurface('/menu/demo', document.querySelectorAll('.nav-btn')[4]),
         'F6': () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[5]),
         'F8': () => kickDrawer(),
         'F9': () => openZReport(),
@@ -4201,7 +4787,6 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       }
     });
 
-    // Load venue name
     fetch('/v1/settings')
       .then(r => r.json())
       .then(d => {
@@ -4220,17 +4805,18 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CulinaryOS — Native Rust Workstation Installer &amp; Onboarding</title>
+  <title>Amber OS — Local Workstation Setup</title>
   <style>
     :root {
-      --bg-0: #090b0e;
-      --bg-1: #12151b;
-      --bg-2: #181c24;
-      --border: #252b37;
-      --accent: #ff6b35;
-      --accent-hover: #e85d2a;
+      --bg-0: #090D16;
+      --bg-1: #121824;
+      --bg-2: #1A2233;
+      --border: #263248;
+      --accent: #F59E0B;
+      --accent-hover: #FBBF24;
+      --accent-text: #090D16;
       --emerald: #10b981;
-      --text: #f8fafc;
+      --text: #F8FAFC;
       --muted: #94a3b8;
     }
     * { box-sizing: border-box; }
@@ -4255,7 +4841,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     .brand { display: flex; align-items: center; gap: 12px; }
     .brand-mark {
       width: 36px; height: 36px; border-radius: 8px;
-      background: var(--accent); color: #fff;
+      background: var(--accent); color: var(--accent-text);
       display: flex; align-items: center; justify-content: center;
       font-weight: 900; font-family: monospace;
     }
@@ -4290,7 +4876,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     .step-pill.active {
       border-color: var(--accent);
       color: var(--text);
-      background: rgba(255, 107, 53, 0.1);
+      background: rgba(245, 158, 11, 0.12);
     }
     .step-pill.done {
       border-color: rgba(16, 185, 129, 0.4);
@@ -4328,7 +4914,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     .preset-card:active { transform: scale(0.97); }
     .preset-card.selected {
       border-color: var(--accent);
-      background: rgba(255, 107, 53, 0.08);
+      background: rgba(245, 158, 11, 0.1);
     }
     .preset-title { font-weight: 700; font-size: 14px; color: var(--text); margin-bottom: 4px; display: block; }
     .preset-desc { font-size: 12px; color: var(--muted); line-height: 1.4; display: block; }
@@ -4361,7 +4947,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     }
     .btn:active { transform: scale(0.97); }
     .btn-primary {
-      background: var(--accent); border-color: var(--accent); color: #fff;
+      background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 800;
     }
     .btn-primary:hover { background: var(--accent-hover); }
     .step-pane { display: none; }
@@ -4378,10 +4964,10 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 <body>
   <header>
     <div class="brand">
-      <div class="brand-mark">OS</div>
+      <div class="brand-mark">A</div>
       <div>
-        <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">CULINARYOS WORKSTATION INSTALLER</div>
-        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE v1.3.2 • FIRST-RUN SETUP WIZARD</div>
+        <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">AMBER OS WORKSTATION SETUP</div>
+        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE • LOCAL EMBEDDED SQLITE</div>
       </div>
     </div>
     <span class="badge">ENGINE: #![FORBID(UNSAFE_CODE)]</span>
@@ -5977,5 +6563,122 @@ mod tests {
         .await;
         assert_eq!(s_zclose, StatusCode::OK);
         assert_eq!(z_res["data"]["status"], "closed");
+    }
+
+    #[tokio::test]
+    async fn amber_os_shell_ticket_timestamps_and_display_registration_work() {
+        assert_eq!(unix_secs_to_iso8601(0), "1970-01-01T00:00:00Z");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("amber-shell-test.db");
+        let svc = StandaloneService::open(&db_path, Uuid::from_u128(99), "test-secret".into()).unwrap();
+        let app = svc.router();
+
+        // Complete setup so GET / serves STANDALONE_WORKSTATION_HTML
+        let (s_setup, _) = test_request(
+            &app,
+            "POST",
+            "/v1/setup/complete",
+            Some(json!({
+                "restaurantName": "Amber Test Kitchen",
+                "cityState": "Columbus, OH",
+                "conceptPreset": "full-service",
+                "ownerName": "Owner",
+                "ownerPin": "2468",
+                "tablesCount": 8,
+                "taxRateBps": 750,
+                "loadSampleData": true,
+                "connectSaasDemo": false
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_setup, StatusCode::OK);
+
+        let shell_res = app
+            .clone()
+            .oneshot(Request::builder().method("GET").uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(shell_res.status(), StatusCode::OK);
+        let shell_bytes = axum::body::to_bytes(shell_res.into_body(), usize::MAX).await.unwrap();
+        let shell_html = String::from_utf8(shell_bytes.to_vec()).unwrap();
+        assert!(shell_html.contains("Amber OS"));
+        assert!(shell_html.contains("#090D16"));
+        assert!(shell_html.contains("#F59E0B"));
+        assert!(shell_html.contains("amber-rail"));
+        assert!(shell_html.contains("/kds/station/expo"));
+        assert!(shell_html.contains("/v1/reports/z-report/close"));
+
+        // Send order and verify KDS ticket gets live ISO-8601 timestamp != hardcoded Nov 15
+        let (s_ord, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-amber-kds-1",
+                "tableNumber": "T3",
+                "items": [{ "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 }]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_ord, StatusCode::CREATED);
+        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-amber-kds-1/send", None, None).await;
+        assert_eq!(s_send, StatusCode::OK);
+        let (s_tix, tix_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        assert_eq!(s_tix, StatusCode::OK);
+        let tickets = tix_res["data"].as_array().unwrap();
+        assert!(!tickets.is_empty());
+        let first_ts = tickets[0]["created_at"].as_str().unwrap();
+        assert_ne!(first_ts, "2026-11-15T20:00:00Z");
+        assert!(first_ts.ends_with('Z'));
+
+        // Local Display register, session, heartbeat, projection
+        let (s_reg, reg_res) = test_request(
+            &app,
+            "POST",
+            "/v1/displays/register",
+            Some(json!({ "hardwareModel": "Wallboard Display" })),
+            None,
+        )
+        .await;
+        assert_eq!(s_reg, StatusCode::OK);
+        let code = reg_res["data"]["pairingCode"].as_str().unwrap();
+        let token = reg_res["data"]["deviceToken"].as_str().unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+
+        let (s_sess, sess_res) = test_request(
+            &app,
+            "GET",
+            &format!("/v1/displays/session?token={token}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_sess, StatusCode::OK);
+        assert_eq!(sess_res["data"]["pairingCode"], code);
+
+        let (s_hb, _) = test_request(
+            &app,
+            "POST",
+            "/v1/displays/heartbeat",
+            Some(json!({ "deviceToken": token })),
+            None,
+        )
+        .await;
+        assert_eq!(s_hb, StatusCode::OK);
+
+        let (s_proj, proj_res) = test_request(
+            &app,
+            "GET",
+            "/v1/displays/projection?mode=kitchen&view=all",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_proj, StatusCode::OK);
+        assert_eq!(proj_res["data"]["mode"], "kitchen");
     }
 }

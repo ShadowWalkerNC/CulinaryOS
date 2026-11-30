@@ -28,6 +28,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/studio"                           element={<WebsiteStudioPage />} />
           <Route path="/builder"                          element={<Navigate to="/studio" replace />} />
           {/* :slug identifies the restaurant storefront — e.g. /menu/demo */}
+          <Route path="/menu"                             element={<Navigate to="/menu/demo" replace />} />
+          <Route path="/menu/"                            element={<Navigate to="/menu/demo" replace />} />
           <Route path="/menu/:slug"                       element={<MenuPage />} />
           {/* Dedicated Tableside QR Route for View-Only, Pay-at-Table & Self-Ordering */}
           <Route path="/table/:slug/:tableNumber"         element={<TablesidePage />} />

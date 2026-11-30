@@ -46,10 +46,10 @@ export function App() {
   // 1. Force Lock Screen if no employee session is active
   if (!employee) {
     return (
-      <div className="h-screen w-screen bg-[#f8f9fa] text-[#1f2937] font-sans flex flex-col overflow-hidden animate-fadeIn select-none">
-        <header className="bg-slate-900 border-b border-slate-800 px-3 sm:px-6 min-h-16 py-2 flex flex-wrap gap-2 items-center justify-between shadow-md shrink-0 text-white">
+      <div className="h-screen w-screen bg-[#090D16] text-slate-100 font-sans flex flex-col overflow-hidden animate-fadeIn select-none">
+        <header className="bg-slate-900 border-b border-[#263248] px-3 sm:px-6 min-h-16 py-2 flex flex-wrap gap-2 items-center justify-between shadow-md shrink-0 text-white">
           <div className="flex items-center gap-3.5">
-            <div className="w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-[#090D16] flex items-center justify-center shadow-sm">
               <span className="material-symbols-outlined filled text-[20px]">skillet</span>
             </div>
             <div>
@@ -57,17 +57,17 @@ export function App() {
                 <span className="font-black text-sm text-white uppercase tracking-wider">
                   {brandName}
                 </span>
-                <span className="text-[10px] font-mono bg-slate-800 text-orange-400 font-bold px-2 py-0.5 rounded border border-slate-700">
+                <span className="text-[10px] font-mono bg-[#1A2233] text-amber-400 font-bold px-2 py-0.5 rounded border border-[#263248]">
                   {stationLabel}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-medium">
-                CulinaryOS POS v1.2.1 • {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+                Amber OS POS · Local Workstation · {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-slate-300 bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700">
+            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-slate-300 bg-[#1A2233] px-3 py-1.5 rounded-lg border border-[#263248]">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>Register Online</span>
             </div>
@@ -109,14 +109,14 @@ export function App() {
   return (
     <div className="h-screen w-screen bg-[#f8f9fa] text-[#1f2937] font-sans flex flex-col overflow-hidden animate-fadeIn select-none">
       {/* Single Unified POS Terminal Navigation Bar (Industrial Tablet Grade) */}
-      <header className="bg-slate-900 border-b border-slate-800 px-3 sm:px-5 min-h-16 py-2 flex items-center justify-between shrink-0 shadow-md gap-2 text-white">
+      <header className="bg-slate-900 border-b border-[#263248] px-3 sm:px-5 min-h-16 py-2 flex items-center justify-between shrink-0 shadow-md gap-2 text-white">
         <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
           <button
             type="button"
             onClick={() => setView('dashboard')}
-            className="min-h-[48px] flex items-center gap-2.5 rounded-xl text-left hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+            className="min-h-[48px] flex items-center gap-2.5 rounded-xl text-left hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
-            <div className="w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-[#090D16] flex items-center justify-center shadow-sm">
               <span className="material-symbols-outlined filled text-[20px]">skillet</span>
             </div>
             <div>
@@ -124,12 +124,12 @@ export function App() {
                 <span className="font-black text-xs text-white uppercase tracking-wider hidden sm:inline">
                   {brandName}
                 </span>
-                <span className="text-[10px] font-mono bg-slate-800 text-orange-400 font-bold px-1.5 py-0.5 rounded border border-slate-700">
+                <span className="text-[10px] font-mono bg-[#1A2233] text-amber-400 font-bold px-1.5 py-0.5 rounded border border-[#263248]">
                   {stationLabel}
                 </span>
               </div>
               <span className="text-[10px] text-slate-400 font-medium block">
-                CulinaryOS POS
+                Amber OS POS
               </span>
             </div>
           </button>
