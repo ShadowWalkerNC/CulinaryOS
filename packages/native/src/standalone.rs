@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{self, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -2502,6 +2502,22 @@ async fn display_projection_native_handler(
         })
         .collect();
     let menu = guard.store.list_menu();
+    // Board-ready category grouping for the menu board + Cast receiver.
+    // BTreeMap keeps category order deterministic across polls.
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for item in &menu {
+        groups.entry(item.category.clone()).or_default().push(json!({
+            "id": item.id,
+            "name": item.name,
+            "priceCents": item.price_cents,
+            "available": item.available,
+            "isSoldOut": !item.available,
+        }));
+    }
+    let categories: Vec<Value> = groups
+        .into_iter()
+        .map(|(name, items)| json!({ "name": name, "items": items }))
+        .collect();
     ok(
         StatusCode::OK,
         json!({
@@ -2512,6 +2528,7 @@ async fn display_projection_native_handler(
                 "brand": q.brand.unwrap_or_else(|| "amberos".to_string()),
                 "tickets": tickets,
                 "menu": menu,
+                "categories": categories,
                 "updatedAt": now_iso,
             }
         }),
@@ -6726,5 +6743,34 @@ mod tests {
         .await;
         assert_eq!(s_proj, StatusCode::OK);
         assert_eq!(proj_res["data"]["mode"], "kitchen");
+
+        // Menu-board projection carries grouped categories for direct + Cast receivers.
+        let (s_menu, menu_res) = test_request(
+            &app,
+            "GET",
+            "/v1/displays/projection?mode=guest&view=menu&brand=culinaryos",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_menu, StatusCode::OK);
+        let categories = menu_res["data"]["categories"].as_array().unwrap();
+        assert!(!categories.is_empty(), "menu projection must group categories");
+        let names: Vec<&str> = categories
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "categories must be deterministically ordered");
+        let first_item = &categories[0]["items"][0];
+        assert!(first_item["id"].is_string());
+        assert!(first_item["name"].is_string());
+        assert!(first_item["priceCents"].is_i64());
+        assert_eq!(
+            first_item["isSoldOut"].as_bool().unwrap(),
+            !first_item["available"].as_bool().unwrap()
+        );
+        assert!(menu_res["data"]["updatedAt"].is_string());
     }
 }
