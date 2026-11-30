@@ -5,17 +5,19 @@ import http from 'node:http';
 import {
   SAAS_ADDONS,
   CulinaryCloudVault,
+  generateEd25519KeyPair,
   issueSaasGrant,
+  issueSaasGrantEd25519,
   verifySaasGrant,
 } from '../packages/cloud-bridge-server/src/index.mjs';
 import { createCloudBridgeHttpHandler } from '../packages/cloud-bridge-server/src/server.mjs';
 
-const SIGNING_SECRET = 'culinaryos-saas-signing-secret-key-2026-prod';
+const SIGNING_SECRET = 'test-only-hmac-transition-secret';
 const WEBHOOK_SECRET = 'whsec_culinaryos_saas_stripe_secret_2026';
 const SITE_A = '00000000-0000-0000-0000-000000000777';
 const SITE_B = '00000000-0000-0000-0000-000000000888';
 
-describe('CulinaryOS-SaaS Private Repo — Installed Rust App Cloud Bridge & Billing Suite', () => {
+describe('CulinaryOS-SaaS Private Repo â€” Installed Rust App Cloud Bridge & Billing Suite', () => {
   it('1. issues HMAC-SHA256 signed add-on entitlement grants compatible with the installed Rust application', () => {
     const grant = issueSaasGrant(
       {
@@ -186,6 +188,7 @@ describe('CulinaryOS-SaaS Private Repo — Installed Rust App Cloud Bridge & Bil
       createCloudBridgeHttpHandler({
         signingSecret: SIGNING_SECRET,
         webhookSecret: WEBHOOK_SECRET,
+        adminKey: 'test-only-saas-admin-key',
       })
     );
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -230,7 +233,7 @@ describe('CulinaryOS-SaaS Private Repo — Installed Rust App Cloud Bridge & Bil
       // Issue SaaS grant via HTTP
       const grantRes = await fetch(`${baseUrl}/v1/cloud/issue-grant`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-SaaS-Admin-Key': 'test-only-saas-admin-key' },
         body: JSON.stringify({
           grantId: 'http-grant-1',
           customerId: 'cust-http-1',
@@ -247,4 +250,88 @@ describe('CulinaryOS-SaaS Private Repo — Installed Rust App Cloud Bridge & Bil
       await new Promise((resolve) => server.close(resolve));
     }
   });
+});
+
+const VECTOR_PUBLIC_KEY = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
+const VECTOR_OPTIONS = {
+  grantId: 'grant-001',
+  customerId: 'cust-alley-katz',
+  siteId: '00000000-0000-0000-0000-000000000309',
+  planTier: 'saas_pro',
+  addons: [SAAS_ADDONS.ONLINE_ORDERING_BRIDGE, SAAS_ADDONS.AI_AUTOPILOT, SAAS_ADDONS.CLOUD_STORAGE_SYNC],
+  issuedAtUnix: 1000,
+  expiresAtUnix: 2000,
+  offlineGraceSeconds: 600,
+};
+
+it('issues a grant matching the Rust Ed25519 vector and enforces strict key selection', () => {
+  // RFC 8032 test seed, used solely for this deterministic vector.
+  const privateKey = crypto.createPrivateKey({
+    key: Buffer.from('302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60', 'hex'),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const grant = issueSaasGrantEd25519(VECTOR_OPTIONS, 'test-vector', privateKey);
+  assert.equal(grant.signatureHex,
+    '6714bcfd1c1081862d7bcae984e7d88d3f31ec3ba126ffbcd6e3aba4feefc2a7b7' +
+    'e0d500dbbc8aaa62dd3e6b89f45f8e58e4d6b71ecac881fb9f8b336ce66e02');
+  const wrong = generateEd25519KeyPair();
+  const vault = new CulinaryCloudVault({
+    signingSecret: SIGNING_SECRET,
+    publicKeyHexById: { 'test-vector': VECTOR_PUBLIC_KEY, wrong: wrong.publicKeyHex },
+  });
+  const { siteId } = grant.payload;
+  assert.equal(vault.verifyGrant(grant, siteId, 2600).ok, true);
+  assert.equal(vault.verifyGrant(grant, SITE_B, 1500).code, 'WRONG_SITE');
+  assert.equal(vault.verifyGrant(grant, siteId, 2601).code, 'GRANT_EXPIRED');
+  const legacy = issueSaasGrant(VECTOR_OPTIONS, SIGNING_SECRET);
+  assert.equal(vault.verifyGrant(legacy, siteId, 1500).ok, true);
+  assert.equal(new CulinaryCloudVault().verifyGrant(legacy, siteId, 1500).ok, false);
+
+  for (const invalid of [
+    { ...legacy, keyId: grant.keyId },
+    { ...legacy, keyId: null },
+    { ...grant, keyId: 'unknown' },
+    { ...grant, keyId: 'wrong' },
+    { ...grant, signatureHex: '00'.repeat(64) },
+    { ...grant, payload: { ...grant.payload, planTier: 'saas_enterprise' } },
+    { ...grant, contractVersion: 2 },
+  ]) {
+    assert.equal(vault.verifyGrant(invalid, siteId, 1500).code, 'INVALID_SIGNATURE');
+  }
+});
+
+it('publishes public keys and issues Ed25519 grants only to authorized callers', async () => {
+  const { privateKey, publicKeyHex } = generateEd25519KeyPair();
+  const adminKey = 'test-only-ed25519-admin-key';
+  const server = http.createServer(createCloudBridgeHttpHandler({
+    signingKey: { keyId: 'active', privateKey },
+    publicKeyHexById: { previous: VECTOR_PUBLIC_KEY },
+    adminKey,
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const keys = await fetch(`${baseUrl}/v1/cloud/public-keys`);
+    assert.equal(keys.status, 200);
+    assert.deepEqual(await keys.json(), {
+      contractVersion: 1,
+      keys: [{ keyId: 'previous', publicKeyHex: VECTOR_PUBLIC_KEY }, { keyId: 'active', publicKeyHex }],
+    });
+    const path = `${baseUrl}/v1/cloud/issue-grant`;
+    assert.equal((await fetch(path, { method: 'POST' })).status, 401);
+    const issued = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SaaS-Admin-Key': adminKey },
+      body: JSON.stringify(VECTOR_OPTIONS),
+    });
+    assert.equal(issued.status, 200);
+    assert.equal(issued.headers.get('cache-control'), 'no-store');
+    const { signedGrant } = await issued.json();
+    assert.equal(signedGrant.keyId, 'active');
+    const vault = new CulinaryCloudVault({ publicKeyHexById: { active: publicKeyHex } });
+    assert.equal(vault.verifyGrant(signedGrant, VECTOR_OPTIONS.siteId, 1500).ok, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

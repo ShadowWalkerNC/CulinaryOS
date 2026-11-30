@@ -45,8 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = data_dir.join("culinaryos.sqlite");
 
     let site_id = default_site_id();
-    let signing_secret = env::var("CULINARYOS_SAAS_SIGNING_SECRET")
-        .unwrap_or_else(|_| "culinaryos-production-saas-secret-key-32b".to_string());
+    let signing_secret = env::var("CULINARYOS_SAAS_SIGNING_SECRET").unwrap_or_default();
 
     println!("Starting CulinaryOS Native Unified Server (Rust/Axum)...");
     println!("  Data directory: {}", data_dir.display());

@@ -1,6 +1,6 @@
 use crate::{
     cloud_bridge::{
-        sign_entitlement_payload, CloudBridge, CloudBridgeError, RelayedOnlineOrder,
+        sign_entitlement_payload, CloudBridge, CloudBridgeError, Ed25519PublicKeyRegistry, RelayedOnlineOrder,
         SaasAddon, SaasEntitlementPayload, SignedSaasGrant,
     },
     local_store::{
@@ -36,6 +36,7 @@ struct InnerState {
     store: LocalStore,
     cloud: CloudBridge,
     saas_signing_secret: String,
+    saas_public_keys: Ed25519PublicKeyRegistry,
     pin_throttles: HashMap<String, PinThrottleState>,
     sessions: HashMap<String, StandaloneSession>,
 }
@@ -337,11 +338,18 @@ impl StandaloneService {
         saas_signing_secret: String,
     ) -> Result<Self, LocalStoreError> {
         let store = LocalStore::open_or_init(db_path, site_id)?;
+        let saas_public_keys = Ed25519PublicKeyRegistry::parse(
+            &std::env::var("CULINARYOS_SAAS_ED25519_PUBKEYS").unwrap_or_default(),
+        ).unwrap_or_else(|_| {
+            eprintln!("Invalid CULINARYOS_SAAS_ED25519_PUBKEYS. No Ed25519 grant keys loaded.");
+            Ed25519PublicKeyRegistry::default()
+        });
         Ok(Self {
             inner: Arc::new(Mutex::new(InnerState {
                 store,
                 cloud: CloudBridge::new(),
                 saas_signing_secret,
+                saas_public_keys,
                 pin_throttles: HashMap::new(),
                 sessions: HashMap::new(),
             })),
@@ -760,7 +768,7 @@ async fn setup_complete(
         body.load_sample_data,
     )?;
 
-    if body.connect_saas_demo && !guard.cloud.is_connected() {
+    if body.connect_saas_demo && demo_cloud_enrollment_enabled(&guard) && !guard.cloud.is_connected() {
         let site_id = guard.store.site_id();
         let secret = guard.saas_signing_secret.clone();
         let now = unix_now();
@@ -782,6 +790,8 @@ async fn setup_complete(
         };
         if let Ok(sig) = sign_entitlement_payload(&payload, &secret) {
             let grant = SignedSaasGrant {
+                contract_version: 1,
+                key_id: None,
                 payload,
                 signature_hex: sig,
             };
@@ -1274,10 +1284,10 @@ async fn cloud_connect(
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let site_id = guard.store.site_id();
-    let secret = guard.saas_signing_secret.clone();
-    let payload = guard
-        .cloud
-        .connect(grant, site_id, &secret, unix_now())?
+    let InnerState { cloud, saas_public_keys, saas_signing_secret, .. } = &mut *guard;
+    let transition_secret = (!saas_signing_secret.trim().is_empty()).then_some(saas_signing_secret.as_str());
+    let payload = cloud
+        .connect_verified(grant, site_id, saas_public_keys, transition_secret, unix_now())?
         .clone();
     ok(
         StatusCode::OK,
@@ -1288,11 +1298,19 @@ async fn cloud_connect(
     )
 }
 
+fn demo_cloud_enrollment_enabled(state: &InnerState) -> bool {
+    !state.saas_signing_secret.trim().is_empty()
+        && (cfg!(test) || (cfg!(debug_assertions) && std::env::var("CULINARYOS_DEV_CLOUD_DEMO").as_deref() == Ok("1")))
+}
+
 async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    if !demo_cloud_enrollment_enabled(&guard) {
+        return Err(LocalStoreError::Forbidden("Cloud demo enrollment is disabled").into());
+    }
     let site_id = guard.store.site_id();
     let secret = guard.saas_signing_secret.clone();
     let now = unix_now();
@@ -1315,6 +1333,8 @@ async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     let sig = sign_entitlement_payload(&payload, &secret)
         .map_err(|_| ApiError::from(CloudBridgeError::InvalidSignature))?;
     let grant = SignedSaasGrant {
+        contract_version: 1,
+        key_id: None,
         payload,
         signature_hex: sig,
     };
@@ -4711,6 +4731,8 @@ mod tests {
         };
         let sig = sign_entitlement_payload(&payload, &secret).unwrap();
         let grant = SignedSaasGrant {
+            contract_version: 1,
+            key_id: None,
             payload,
             signature_hex: sig,
         };

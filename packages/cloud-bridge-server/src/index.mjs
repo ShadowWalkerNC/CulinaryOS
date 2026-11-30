@@ -1,5 +1,5 @@
 // ============================================================
-// CulinaryOS-SaaS — Cloud Bridge, Remote Storage & Add-On Server
+// CulinaryOS-SaaS â€” Cloud Bridge, Remote Storage & Add-On Server
 // Connects to Installed CulinaryOS Native Rust Applications
 // ============================================================
 
@@ -52,6 +52,17 @@ export function buildEntitlementPayload({
     throw new Error('grantId, customerId, siteId, and planTier are required');
   }
   const sortedAddons = Array.from(new Set(addons ?? PLAN_ADDON_BUNDLES[planTier] ?? [])).sort();
+  if (sortedAddons.some((addon) => !Object.values(SAAS_ADDONS).includes(addon))) {
+    throw new Error('Unknown SaaS addon');
+  }
+  for (const timestamp of [issuedAtUnix, expiresAtUnix, offlineGraceSeconds]) {
+    if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+      throw new Error('Grant times must be non-negative safe integers');
+    }
+  }
+  if (expiresAtUnix <= issuedAtUnix || !Number.isSafeInteger(expiresAtUnix + offlineGraceSeconds)) {
+    throw new Error('Invalid grant deadline');
+  }
   return {
     grantId: String(grantId),
     customerId: String(customerId),
@@ -81,30 +92,99 @@ export function issueSaasGrant(options, signingSecret) {
   const signatureHex = signEntitlementPayload(payload, signingSecret);
   return {
     payload,
+    contractVersion: 1,
     signatureHex,
   };
 }
 
-export function verifySaasGrant(signedGrant, expectedSiteId, signingSecret, nowUnix) {
-  if (!signedGrant?.payload || typeof signedGrant.signatureHex !== 'string') {
-    return { ok: false, code: 'INVALID_GRANT_FORMAT' };
+const KEY_ID_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+const RAW_ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+function ed25519PublicKeyHex(publicKey) {
+  if (publicKey.asymmetricKeyType !== 'ed25519') throw new Error('Expected an Ed25519 key');
+  return publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+}
+
+export function generateEd25519KeyPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { publicKey, privateKey, publicKeyHex: ed25519PublicKeyHex(publicKey) };
+}
+
+export function rawEd25519PublicKeyHexToPem(publicKeyHex) {
+  if (typeof publicKeyHex !== 'string' || !/^[a-fA-F0-9]{64}$/.test(publicKeyHex)) {
+    throw new Error('Expected a 32-byte Ed25519 public key in hex');
   }
-  if (signedGrant.payload.siteId !== expectedSiteId) {
-    return { ok: false, code: 'WRONG_SITE' };
-  }
-  const expectedHex = signEntitlementPayload(signedGrant.payload, signingSecret);
-  const a = Buffer.from(signedGrant.signatureHex, 'hex');
-  const b = Buffer.from(expectedHex, 'hex');
-  if (a.length !== 32 || b.length !== 32 || !crypto.timingSafeEqual(a, b)) {
-    return { ok: false, code: 'INVALID_SIGNATURE' };
-  }
-  const deadline =
-    Number(signedGrant.payload.expiresAtUnix) +
-    Number(signedGrant.payload.offlineGraceSeconds ?? 0);
-  if (nowUnix > deadline) {
+  return crypto.createPublicKey({
+    key: Buffer.concat([RAW_ED25519_SPKI_PREFIX, Buffer.from(publicKeyHex, 'hex')]),
+    format: 'der',
+    type: 'spki',
+  }).export({ format: 'pem', type: 'spki' });
+}
+
+function ed25519Message(payload, keyId) {
+  return Buffer.from(`culinaryos:grant:v1:${keyId}:${JSON.stringify(payload)}`, 'utf8');
+}
+
+export function signEntitlementPayloadEd25519(payload, keyId, privateKey) {
+  if (typeof keyId !== 'string' || !KEY_ID_PATTERN.test(keyId)) throw new Error('Invalid keyId');
+  return crypto.sign(null, ed25519Message(buildEntitlementPayload(payload), keyId), privateKey)
+    .toString('hex');
+}
+
+export function issueSaasGrantEd25519(options, keyId, privateKey) {
+  const payload = buildEntitlementPayload(options);
+  return {
+    contractVersion: 1,
+    keyId,
+    payload,
+    signatureHex: signEntitlementPayloadEd25519(payload, keyId, privateKey),
+  };
+}
+
+function verifyGrantScope(payload, expectedSiteId, nowUnix) {
+  if (payload.siteId !== expectedSiteId) return { ok: false, code: 'WRONG_SITE' };
+  if (nowUnix > payload.expiresAtUnix + payload.offlineGraceSeconds) {
     return { ok: false, code: 'GRANT_EXPIRED' };
   }
-  return { ok: true, payload: signedGrant.payload };
+  return { ok: true, payload };
+}
+
+function isV1Grant(grant) {
+  return grant?.payload && (grant.contractVersion === undefined || grant.contractVersion === 1);
+}
+
+export function verifySaasGrantEd25519(grant, expectedSiteId, publicKeys, nowUnix) {
+  if (!isV1Grant(grant) || typeof grant.keyId !== 'string' || !KEY_ID_PATTERN.test(grant.keyId) ||
+      typeof grant.signatureHex !== 'string' || !/^[a-f0-9]{128}$/i.test(grant.signatureHex)) {
+    return { ok: false, code: 'INVALID_SIGNATURE' };
+  }
+  const key = publicKeys.get(grant.keyId);
+  if (!key) return { ok: false, code: 'INVALID_SIGNATURE' };
+  try {
+    const payload = buildEntitlementPayload(grant.payload);
+    const valid = crypto.verify(null, ed25519Message(payload, grant.keyId), key, Buffer.from(grant.signatureHex, 'hex'));
+    if (valid) return verifyGrantScope(payload, expectedSiteId, nowUnix);
+  } catch {
+    // Malformed payloads and keys are invalid grants.
+  }
+  return { ok: false, code: 'INVALID_SIGNATURE' };
+}
+
+export function verifySaasGrant(grant, expectedSiteId, signingSecret, nowUnix) {
+  if (!isV1Grant(grant) || Object.hasOwn(grant, 'keyId') || !signingSecret ||
+      typeof grant.signatureHex !== 'string' || !/^[a-f0-9]{64}$/i.test(grant.signatureHex)) {
+    return { ok: false, code: 'INVALID_GRANT_FORMAT' };
+  }
+  try {
+    const payload = buildEntitlementPayload(grant.payload);
+    const expected = Buffer.from(signEntitlementPayload(payload, signingSecret), 'hex');
+    if (crypto.timingSafeEqual(Buffer.from(grant.signatureHex, 'hex'), expected)) {
+      return verifyGrantScope(payload, expectedSiteId, nowUnix);
+    }
+  } catch {
+    // Malformed payloads and keys are invalid grants.
+  }
+  return { ok: false, code: 'INVALID_SIGNATURE' };
 }
 
 /**
@@ -112,11 +192,28 @@ export function verifySaasGrant(signedGrant, expectedSiteId, signingSecret, nowU
  * CulinaryOS Rust applications.
  */
 export class CulinaryCloudVault {
-  constructor({ signingSecret }) {
-    if (!signingSecret || signingSecret.length < 16) {
-      throw new Error('CulinaryCloudVault requires a signingSecret (>= 16 chars)');
+  constructor({ signingSecret, publicKeyHexById = {}, signingKey } = {}) {
+    if (signingSecret && (typeof signingSecret !== 'string' || signingSecret.length < 16)) {
+      throw new Error('Transition signing secret must be at least 16 characters');
     }
     this.signingSecret = signingSecret;
+    this.publicKeys = new Map();
+    this.signingKey = signingKey;
+    for (const [keyId, hex] of Object.entries(publicKeyHexById)) {
+      if (!KEY_ID_PATTERN.test(keyId)) throw new Error('Invalid registered keyId');
+      this.publicKeys.set(keyId, crypto.createPublicKey(rawEd25519PublicKeyHexToPem(hex)));
+    }
+    if (signingKey) {
+      const { keyId, privateKey } = signingKey;
+      if (typeof keyId !== 'string' || !KEY_ID_PATTERN.test(keyId)) throw new Error('Invalid signing keyId');
+      const publicKey = crypto.createPublicKey(privateKey);
+      const hex = ed25519PublicKeyHex(publicKey);
+      const registered = this.publicKeys.get(keyId);
+      if (registered && ed25519PublicKeyHex(registered) !== hex) {
+        throw new Error('Signing key does not match registered public key');
+      }
+      this.publicKeys.set(keyId, publicKey);
+    }
     // siteId -> { customerId, batches: Map<batchId, envelope>, events: Array }
     this.storageBySite = new Map();
     // siteId -> Array<RelayedOnlineOrder>
@@ -127,17 +224,31 @@ export class CulinaryCloudVault {
     this.subscriptions = new Map();
   }
 
+  listPublicKeys() {
+    return Array.from(this.publicKeys, ([keyId, key]) => ({ keyId, publicKeyHex: ed25519PublicKeyHex(key) }));
+  }
+
+  issueGrant(options) {
+    if (this.signingKey) {
+      const { keyId, privateKey } = this.signingKey;
+      return issueSaasGrantEd25519(options, keyId, privateKey);
+    }
+    return issueSaasGrant(options, this.signingSecret);
+  }
+
+  verifyGrant(grant, siteId, nowUnix) {
+    if (grant && Object.hasOwn(grant, 'keyId')) {
+      return verifySaasGrantEd25519(grant, siteId, this.publicKeys, nowUnix);
+    }
+    return verifySaasGrant(grant, siteId, this.signingSecret, nowUnix);
+  }
+
   /**
    * Ingests a `CloudSyncEnvelope` uploaded by an installed Rust application
    * (`packages/native/src/cloud_bridge.rs`).
    */
   ingestStorageSyncBatch(signedGrant, envelope, nowUnix) {
-    const verification = verifySaasGrant(
-      signedGrant,
-      envelope.siteId,
-      this.signingSecret,
-      nowUnix
-    );
+    const verification = this.verifyGrant(signedGrant, envelope.siteId, nowUnix);
     if (!verification.ok) {
       return { ok: false, status: 401, code: verification.code };
     }
@@ -186,7 +297,7 @@ export class CulinaryCloudVault {
   }
 
   getSiteStoredEvents(signedGrant, siteId, nowUnix) {
-    const verification = verifySaasGrant(signedGrant, siteId, this.signingSecret, nowUnix);
+    const verification = this.verifyGrant(signedGrant, siteId, nowUnix);
     if (!verification.ok) {
       return { ok: false, status: 401, code: verification.code };
     }
@@ -221,7 +332,7 @@ export class CulinaryCloudVault {
    * the SaaS server bridge.
    */
   drainPendingOnlineOrders(signedGrant, siteId, nowUnix) {
-    const verification = verifySaasGrant(signedGrant, siteId, this.signingSecret, nowUnix);
+    const verification = this.verifyGrant(signedGrant, siteId, nowUnix);
     if (!verification.ok) {
       return { ok: false, status: 401, code: verification.code };
     }

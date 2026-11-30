@@ -1,5 +1,5 @@
 // ============================================================
-// CulinaryOS-SaaS — Live HTTP Server (Railway Cloud Bridge API)
+// CulinaryOS-SaaS â€” Live HTTP Server (Railway Cloud Bridge API)
 // Serves Cloud Storage Sync, Online Ordering Bridge, Add-On
 // Entitlement Grants, and SaaS Account Signup Verification.
 // ============================================================
@@ -9,27 +9,31 @@ import crypto from 'node:crypto';
 import {
   SAAS_ADDONS,
   PLAN_ADDON_BUNDLES,
-  issueSaasGrant,
   CulinaryCloudVault,
 } from './index.mjs';
-
-const DEFAULT_SIGNING_SECRET =
-  process.env.CULINARYOS_SAAS_SIGNING_SECRET &&
-  process.env.CULINARYOS_SAAS_SIGNING_SECRET.length >= 16
-    ? process.env.CULINARYOS_SAAS_SIGNING_SECRET
-    : crypto
-        .createHash('sha256')
-        .update(process.env.RAILWAY_SERVICE_ID || 'culinaryos-saas-default-signing-key-2026')
-        .digest('hex');
 
 const WEBHOOK_SECRET =
   process.env.STRIPE_WEBHOOK_SECRET || 'whsec_culinaryos_saas_webhook_secret_2026';
 
 export function createCloudBridgeHttpHandler({
-  signingSecret = DEFAULT_SIGNING_SECRET,
+  signingSecret = process.env.CULINARYOS_SAAS_SIGNING_SECRET,
+  signingKey = process.env.CULINARYOS_SAAS_ED25519_PRIVATE_KEY ? {
+    keyId: process.env.CULINARYOS_SAAS_ED25519_KEY_ID,
+    privateKey: process.env.CULINARYOS_SAAS_ED25519_PRIVATE_KEY,
+  } : undefined,
+  publicKeyHexById = JSON.parse(process.env.CULINARYOS_SAAS_ED25519_PUBKEYS || '{}'),
+  adminKey = process.env.CULINARYOS_SAAS_ADMIN_KEY,
   webhookSecret = WEBHOOK_SECRET,
 } = {}) {
-  const vault = new CulinaryCloudVault({ signingSecret });
+  const vault = new CulinaryCloudVault({ signingSecret, signingKey, publicKeyHexById });
+
+  function authorizedAdmin(req) {
+    const token = req.headers['x-saas-admin-key'];
+    if (!adminKey?.trim() || typeof token !== 'string') return false;
+    const expected = Buffer.from(adminKey);
+    const provided = Buffer.from(token);
+    return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+  }
   // email (lowercase) -> { tenantId, restaurantName, email, timezone, createdAt }
   const signupsByEmail = new Map();
 
@@ -152,7 +156,16 @@ export function createCloudBridgeHttpHandler({
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/v1/cloud/issue-grant') {
+    if (req.method === 'GET' && pathname === '/v1/cloud/public-keys') {
+      sendJson(res, 200, { contractVersion: 1, keys: vault.listPublicKeys() });
+      return;
+    }
+
+    if (req.method === 'POST' && ['/v1/cloud/issue-grant', '/v1/cloud/grants/issue'].includes(pathname)) {
+      if (!authorizedAdmin(req)) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED' });
+        return;
+      }
       let body;
       try {
         body = JSON.parse(await readRawBody(req));
@@ -162,8 +175,7 @@ export function createCloudBridgeHttpHandler({
       }
       try {
         const nowUnix = Math.floor(Date.now() / 1000);
-        const signedGrant = issueSaasGrant(
-          {
+        const signedGrant = vault.issueGrant({
             grantId: body.grantId || `grant-${crypto.randomBytes(6).toString('hex')}`,
             customerId: body.customerId,
             siteId: body.siteId,
@@ -173,9 +185,7 @@ export function createCloudBridgeHttpHandler({
             issuedAtUnix: body.issuedAtUnix ?? nowUnix,
             expiresAtUnix: body.expiresAtUnix ?? nowUnix + 30 * 86_400,
             offlineGraceSeconds: body.offlineGraceSeconds ?? 86_400,
-          },
-          signingSecret
-        );
+        });
         sendJson(res, 200, { ok: true, signedGrant });
       } catch (err) {
         sendJson(res, 422, {
@@ -195,7 +205,7 @@ export function createCloudBridgeHttpHandler({
         sendJson(res, 400, { ok: false, code: 'INVALID_JSON' });
         return;
       }
-      const nowUnix = Number(body?.nowUnix ?? Math.floor(Date.now() / 1000));
+      const nowUnix = Math.floor(Date.now() / 1000);
       const result = vault.ingestStorageSyncBatch(body?.signedGrant, body?.envelope || {}, nowUnix);
       sendJson(res, result.status, result);
       return;
@@ -209,7 +219,7 @@ export function createCloudBridgeHttpHandler({
         sendJson(res, 400, { ok: false, code: 'INVALID_JSON' });
         return;
       }
-      const nowUnix = Number(body?.nowUnix ?? Math.floor(Date.now() / 1000));
+      const nowUnix = Math.floor(Date.now() / 1000);
       const result = vault.getSiteStoredEvents(body?.signedGrant, String(body?.siteId || ''), nowUnix);
       sendJson(res, result.status, result);
       return;
@@ -244,7 +254,7 @@ export function createCloudBridgeHttpHandler({
         sendJson(res, 400, { ok: false, code: 'INVALID_JSON' });
         return;
       }
-      const nowUnix = Number(body?.nowUnix ?? Math.floor(Date.now() / 1000));
+      const nowUnix = Math.floor(Date.now() / 1000);
       const result = vault.drainPendingOnlineOrders(
         body?.signedGrant,
         String(body?.siteId || ''),
