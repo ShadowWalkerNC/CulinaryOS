@@ -652,3 +652,55 @@ export function useDismissAssistance() {
 }
 
 
+export interface SeatAllocation {
+  seat: number;
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+}
+
+export interface SeatSplitPlan {
+  orderId: string;
+  orderRevision: string;
+  seats: SeatAllocation[];
+}
+
+export interface SeatSplitProgress {
+  plan: SeatSplitPlan;
+  paidSeats: number[];
+  remainingCents: number;
+  cancelled: boolean;
+}
+
+export interface SeatCashReceipt {
+  orderId: string;
+  orderRevision: string;
+  seat: number;
+  paidCents: number;
+  tenderedCents: number;
+  changeCents?: number;
+  remainingCents: number;
+}
+
+export function useSeatSplitProgress(orderId: string | null, enabled: boolean) {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  return useQuery<SeatSplitProgress | null>({
+    queryKey: ['seat-split', orderId, tenantId],
+    enabled: Boolean(orderId && enabled),
+    queryFn: async () => {
+      if (!orderId) return null;
+      const API = getApiBase();
+      try {
+        const res = await fetch(`${API}/v1/orders/${encodeURIComponent(orderId)}/seat-split`, {
+          headers: apiHeaders(tenantId),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => ({}));
+        return (body?.data ?? null) as SeatSplitProgress | null;
+      } catch {
+        return null;
+      }
+    },
+    retry: false,
+  });
+}

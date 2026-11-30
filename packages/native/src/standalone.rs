@@ -434,6 +434,9 @@ impl StandaloneService {
             .route("/v1/orders/{id}/void", post(void_order_handler))
             .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler))
             .route("/v1/orders/{id}/pay", post(pay_order_native_handler))
+            .route("/v1/orders/{id}/seat-split", get(get_seat_split_progress_handler))
+            .route("/v1/orders/{id}/seat-split/settle-cash", post(settle_seat_cash_handler))
+            .route("/v1/orders/{id}/seat-split/cancel", post(cancel_seat_split_handler))
             .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler))
             .route("/v1/orders/drawer/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/open", post(hardware_kick_drawer_handler))
@@ -1226,6 +1229,134 @@ async fn settle_cash(
             .store
             .settle_cash_order(&body.operation_id, &body.order_id, body.tendered_cents)?;
     ok(StatusCode::OK, serialize_order_for_ui(&order))
+}
+
+fn require_payment_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    let staff = state.authenticate_bearer_session(headers)?;
+    if staff.role.is_management_or_supervisor()
+        || matches!(staff.role, StaffRole::Server | StaffRole::Bartender)
+    {
+        Ok(staff)
+    } else {
+        Err(LocalStoreError::Forbidden("Payment authorization required").into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeatCashSettleBody {
+    operation_id: String,
+    order_revision: String,
+    seat: u32,
+    tendered_cents: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeatSplitCancelBody {
+    operation_id: String,
+    order_revision: String,
+    #[serde(default, deserialize_with = "pin_field")]
+    manager_pin: String,
+    reason: String,
+}
+
+async fn get_seat_split_progress_handler(
+    State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> ApiReply {
+    let mut guard = svc
+        .inner
+        .lock()
+        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let _staff = require_payment_staff(&mut guard, &headers)?;
+    let progress = guard.store.seat_split_progress(&id)?;
+    ok(StatusCode::OK, json!(progress))
+}
+
+async fn settle_seat_cash_handler(
+    State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Result<Json<SeatCashSettleBody>, JsonRejection>,
+) -> ApiReply {
+    let Json(body) = body
+        .map_err(|_| LocalStoreError::InvalidInput("Invalid seat-split cash request body"))?;
+    let mut guard = svc
+        .inner
+        .lock()
+        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let _staff = require_payment_staff(&mut guard, &headers)?;
+    let receipt = guard.store.settle_seat_cash(
+        &body.operation_id,
+        &id,
+        &body.order_revision,
+        body.seat,
+        body.tendered_cents,
+    )?;
+    let progress = guard.store.seat_split_progress(&id)?;
+    let order = guard
+        .store
+        .get_order(&id)
+        .ok_or(LocalStoreError::NotFound("Order not found"))?;
+    ok(
+        StatusCode::OK,
+        json!({
+            "receipt": receipt,
+            "progress": progress,
+            "order": serialize_order_for_ui(&order),
+        }),
+    )
+}
+
+async fn cancel_seat_split_handler(
+    State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
+    AxumPath(id): AxumPath<String>,
+    body: Result<Json<SeatSplitCancelBody>, JsonRejection>,
+) -> ApiReply {
+    let Json(body) = body
+        .map_err(|_| LocalStoreError::InvalidInput("Invalid seat-split cancel request body"))?;
+    {
+        let mut guard = svc
+            .inner
+            .lock()
+            .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+        let _staff = require_payment_staff(&mut guard, &headers)?;
+    }
+    with_verified_pin(
+        &svc,
+        client,
+        &body.manager_pin,
+        PinRequirement::ManagerOrOwner,
+        None,
+        |guard, manager, _| {
+            let _staff = require_payment_staff(guard, &headers)?;
+            let cancellation = guard.store.cancel_partial_seat_split_by_manager(
+                &body.operation_id,
+                &id,
+                &body.order_revision,
+                &manager,
+                &body.reason,
+            )?;
+            let progress = guard.store.seat_split_progress(&id)?;
+            let order = guard
+                .store
+                .get_order(&id)
+                .ok_or(LocalStoreError::NotFound("Order not found"))?;
+            ok(
+                StatusCode::OK,
+                json!({
+                    "cancellation": cancellation,
+                    "progress": progress,
+                    "order": serialize_order_for_ui(&order),
+                }),
+            )
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -5574,5 +5705,277 @@ mod tests {
         assert_eq!(read_val["data"]["status"], "closed");
         assert_eq!(read_val["data"]["zReportNumber"], "Z-NATIVE-001");
         assert_eq!(read_val["data"], sealed_report);
+    }
+
+    #[tokio::test]
+    async fn seat_split_http_enforces_auth_settles_seats_replays_and_cancels_with_manager_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("seat-split-http.db"),
+            Uuid::from_u128(505),
+            "test".into(),
+        )
+        .unwrap();
+        {
+            let mut guard = svc.inner.lock().unwrap();
+            guard.store.add_staff("Line Cook".into(), StaffRole::Cook, "8282".into(), false).unwrap();
+            guard.store.add_staff("Dining Server".into(), StaffRole::Server, "7373".into(), false).unwrap();
+        }
+        let app = svc.clone().router();
+
+        let (_, cook_login) = test_request(&app, "POST", "/v1/auth/pin-login", Some(json!({ "pin": "8282" })), None).await;
+        let cook_token = cook_login["data"]["token"].as_str().unwrap().to_string();
+        let (_, server_login) = test_request(&app, "POST", "/v1/auth/pin-login", Some(json!({ "pin": "7373" })), None).await;
+        let server_token = server_login["data"]["token"].as_str().unwrap().to_string();
+
+        // Create two-seat order and send to kitchen.
+        let (create_status, ord1) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-split-http-1",
+                "tableNumber": "T8",
+                "items": [
+                    { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 },
+                    { "menuItemId": "item-ribeye", "quantity": 1, "seat": 2, "course": 1 }
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(create_status, StatusCode::CREATED);
+        let ord1_total = ord1["data"]["totalCents"].as_i64().unwrap();
+        let (send_status, _) = test_request(&app, "POST", "/v1/orders/ord-split-http-1/send", None, None).await;
+        assert_eq!(send_status, StatusCode::OK);
+
+        // Auth checks: 401 unauthenticated, 403 Cook, 200 Server.
+        let (s_unauth, _) = test_request(&app, "GET", "/v1/orders/ord-split-http-1/seat-split", None, None).await;
+        assert_eq!(s_unauth, StatusCode::UNAUTHORIZED);
+        let (s_cook, _) = test_request(&app, "GET", "/v1/orders/ord-split-http-1/seat-split", None, Some(&cook_token)).await;
+        assert_eq!(s_cook, StatusCode::FORBIDDEN);
+        let (s_srv, prog1) = test_request(&app, "GET", "/v1/orders/ord-split-http-1/seat-split", None, Some(&server_token)).await;
+        assert_eq!(s_srv, StatusCode::OK);
+
+        let rev1 = prog1["data"]["plan"]["orderRevision"].as_str().unwrap().to_string();
+        let seats1 = prog1["data"]["plan"]["seats"].as_array().unwrap();
+        assert_eq!(seats1.len(), 2);
+        let seat1_total = seats1[0]["totalCents"].as_i64().unwrap();
+        let seat2_total = seats1[1]["totalCents"].as_i64().unwrap();
+        assert_eq!(seat1_total + seat2_total, ord1_total);
+
+        // Input & conflict hardening: unknown card field -> 422, short tender -> 422, stale revision -> 409.
+        let (s_card, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-bad-field",
+                "orderRevision": rev1,
+                "seat": 1,
+                "tenderedCents": seat1_total,
+                "cardNumber": "4111"
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_card, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (s_short, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-short",
+                "orderRevision": rev1,
+                "seat": 1,
+                "tenderedCents": seat1_total - 1
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_short, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (s_stale, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-stale",
+                "orderRevision": "rev-wrong",
+                "seat": 1,
+                "tenderedCents": seat1_total
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_stale, StatusCode::CONFLICT);
+
+        // Settle Seat 1, verify replay idempotency and conflicting-replay rejection.
+        let settle1_body = json!({
+            "operationId": "op-seat-1",
+            "orderRevision": rev1,
+            "seat": 1,
+            "tenderedCents": seat1_total + 100
+        });
+        let (s_pay1, res_pay1) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(settle1_body.clone()),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_pay1, StatusCode::OK);
+        assert_eq!(res_pay1["data"]["receipt"]["changeCents"], 100);
+        assert_eq!(res_pay1["data"]["receipt"]["remainingCents"], seat2_total);
+
+        let (s_replay1, res_replay1) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(settle1_body),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_replay1, StatusCode::OK);
+        assert_eq!(res_replay1["data"]["receipt"], res_pay1["data"]["receipt"]);
+        assert_eq!(svc.inner.lock().unwrap().store.get_z_report().cash_sales_cents, seat1_total);
+
+        let (s_conflict1, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-seat-1",
+                "orderRevision": rev1,
+                "seat": 1,
+                "tenderedCents": seat1_total
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_conflict1, StatusCode::CONFLICT);
+
+        // Drawer close stays blocked while Seat 2 is still open.
+        let (s_close_early, _) = test_request(
+            &app,
+            "POST",
+            "/v1/reports/z-report/close",
+            Some(json!({ "managerPin": "1234", "actualCashCountedCents": 20000 + seat1_total })),
+            None,
+        )
+        .await;
+        assert_eq!(s_close_early, StatusCode::CONFLICT);
+
+        // Settle Seat 2 -> order becomes paid.
+        let (s_pay2, res_pay2) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-1/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-seat-2",
+                "orderRevision": rev1,
+                "seat": 2,
+                "tenderedCents": seat2_total
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_pay2, StatusCode::OK);
+        assert_eq!(res_pay2["data"]["progress"]["remainingCents"], 0);
+        assert_eq!(res_pay2["data"]["order"]["status"], "paid");
+
+        // Second order: partial Seat 1 settle -> Server PIN cancel denied -> Owner PIN cancel succeeds.
+        let (_, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-split-http-2",
+                "tableNumber": "T9",
+                "items": [
+                    { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 },
+                    { "menuItemId": "item-ribeye", "quantity": 1, "seat": 2, "course": 1 }
+                ]
+            })),
+            None,
+        )
+        .await;
+        test_request(&app, "POST", "/v1/orders/ord-split-http-2/send", None, None).await;
+        let (_, prog2) = test_request(&app, "GET", "/v1/orders/ord-split-http-2/seat-split", None, Some(&server_token)).await;
+        let rev2 = prog2["data"]["plan"]["orderRevision"].as_str().unwrap().to_string();
+        let ord2_seat1 = prog2["data"]["plan"]["seats"][0]["totalCents"].as_i64().unwrap();
+        test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-2/seat-split/settle-cash",
+            Some(json!({
+                "operationId": "op-ord2-s1",
+                "orderRevision": rev2,
+                "seat": 1,
+                "tenderedCents": ord2_seat1
+            })),
+            Some(&server_token),
+        )
+        .await;
+
+        let (s_srv_cancel, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-2/seat-split/cancel",
+            Some(json!({
+                "operationId": "op-cancel-ord2",
+                "orderRevision": rev2,
+                "managerPin": "7373",
+                "reason": "Guest left early"
+            })),
+            Some(&server_token),
+        )
+        .await;
+        assert!(matches!(s_srv_cancel, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN));
+
+        let cancel_body = json!({
+            "operationId": "op-cancel-ord2",
+            "orderRevision": rev2,
+            "managerPin": "1234",
+            "reason": "Guest switched tables"
+        });
+        let (s_mgr_cancel, res_cancel) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-2/seat-split/cancel",
+            Some(cancel_body.clone()),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_mgr_cancel, StatusCode::OK);
+        assert_eq!(res_cancel["data"]["cancellation"]["refundedCents"], ord2_seat1);
+        assert_eq!(res_cancel["data"]["order"]["status"], "voided");
+        assert_eq!(res_cancel["data"]["progress"]["cancelled"], true);
+
+        let (s_cancel_replay, res_cancel_replay) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-split-http-2/seat-split/cancel",
+            Some(cancel_body),
+            Some(&server_token),
+        )
+        .await;
+        assert_eq!(s_cancel_replay, StatusCode::OK);
+        assert_eq!(res_cancel_replay["data"]["cancellation"], res_cancel["data"]["cancellation"]);
+
+        let expected_cash = svc.inner.lock().unwrap().store.get_z_report().expected_cash_cents;
+        assert_eq!(expected_cash, 20000 + ord1_total);
+        let (s_zclose, z_res) = test_request(
+            &app,
+            "POST",
+            "/v1/reports/z-report/close",
+            Some(json!({ "managerPin": "1234", "actualCashCountedCents": expected_cash })),
+            None,
+        )
+        .await;
+        assert_eq!(s_zclose, StatusCode::OK);
+        assert_eq!(z_res["data"]["status"], "closed");
     }
 }
