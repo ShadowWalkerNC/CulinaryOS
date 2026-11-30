@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { getApiBase, getTenantId, normalizeLocalApiBase } from '../../packages/shared/src/api-client.ts';
+import { getApiBase, getSaasApiBase, getTenantId, normalizeLocalApiBase } from '../../packages/shared/src/api-client.ts';
 
 describe('API base loopback normalization', () => {
   it('keeps packaged API requests same-origin on a LAN tablet or HTTPS domain', () => {
@@ -45,6 +45,65 @@ describe('API base loopback normalization', () => {
     } finally {
       if (previous === undefined) delete process.env.VITE_API_URL;
       else process.env.VITE_API_URL = previous;
+    }
+  });
+});
+
+describe('SaaS API base resolution (R04 split)', () => {
+  const KEYS = ['VITE_SAAS_URL', 'CULINARYOS_SAAS_URL', 'VITE_API_URL'] as const;
+
+  function snapshot(): Record<string, string | undefined> {
+    return {
+      VITE_SAAS_URL: process.env.VITE_SAAS_URL,
+      CULINARYOS_SAAS_URL: process.env.CULINARYOS_SAAS_URL,
+      VITE_API_URL: process.env.VITE_API_URL,
+    };
+  }
+
+  function restore(previous: Record<string, string | undefined>): void {
+    for (const key of KEYS) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+
+  it('prefers explicit VITE_SAAS_URL over every fallback', () => {
+    const previous = snapshot();
+    try {
+      process.env.VITE_SAAS_URL = 'https://saas.example.com';
+      process.env.CULINARYOS_SAAS_URL = 'https://other.example.com';
+      process.env.VITE_API_URL = 'https://legacy.example.com';
+      expect(getSaasApiBase()).toBe('https://saas.example.com');
+    } finally {
+      restore(previous);
+    }
+  });
+
+  it('falls back to CULINARYOS_SAAS_URL, then legacy VITE_API_URL', () => {
+    const previous = snapshot();
+    try {
+      delete process.env.VITE_SAAS_URL;
+      process.env.CULINARYOS_SAAS_URL = 'https://other.example.com';
+      process.env.VITE_API_URL = 'https://legacy.example.com';
+      expect(getSaasApiBase()).toBe('https://other.example.com');
+      delete process.env.CULINARYOS_SAAS_URL;
+      expect(getSaasApiBase()).toBe('https://legacy.example.com');
+    } finally {
+      restore(previous);
+    }
+  });
+
+  it('fails closed on unconfigured or same-origin deployments', () => {
+    const previous = snapshot();
+    try {
+      delete process.env.VITE_SAAS_URL;
+      delete process.env.CULINARYOS_SAAS_URL;
+      delete process.env.VITE_API_URL;
+      expect(getSaasApiBase()).toBe('');
+      process.env.VITE_API_URL = '/';
+      expect(getSaasApiBase()).toBe('');
+    } finally {
+      restore(previous);
     }
   });
 });

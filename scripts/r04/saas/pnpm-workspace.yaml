@@ -1,9 +1,15 @@
 # culinaryos-saas (Repo 2, private) workspace root — R04 template.
-# apps/web carries vendor/ snapshots; no path reaches into Repo 1.
+# Matches docs/R04_REPO_SPLIT_CONTRACT.md §1.1: web, marketing, recipeos,
+# customer-web stub. apps/web carries vendor/ snapshots; no path reaches
+# into Repo 1. Zero Rust toolchain required.
+# NOTE: apps/customer-web is a boundary stub (no manifest yet) and
+# services/marketing-python is Python, not pnpm — both travel with the
+# repo but resolve no workspace packages.
 packages:
   - 'apps/web'
   - 'apps/marketing'
-  - 'apps/kitchenkit'
-  - 'apps/ops'
+  - 'apps/recipeos'
+  - 'apps/customer-web'
   - 'packages/cloud-bridge-server'
   - 'supabase'
+  - 'services/marketing-python'

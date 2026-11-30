@@ -152,11 +152,11 @@ All Railway services deploy directly from the unified **`ShadowWalkerNC/Culinary
 | `culinaryos-cloud-bridge` | `@culinaryos/cloud-bridge-server` | `pnpm --filter @culinaryos/cloud-bridge-server build` | `pnpm --filter @culinaryos/cloud-bridge-server start` | `NODE_ENV=production`, `DATABASE_URL`, `CULINARYOS_SAAS_SIGNING_SECRET`, `STRIPE_WEBHOOK_SECRET` |
 | `culinaryos-marketing` | `@culinaryos/app-marketing` | `pnpm --filter @culinaryos/app-marketing build` | Leave unset for native SPA/static hosting | `RAILPACK_SPA_OUTPUT_DIR=apps/marketing/out`, `NEXT_PUBLIC_API_URL` |
 | `culinaryos-admin` | `@culinaryos/admin` | `pnpm --filter @culinaryos/admin build` | Leave unset for native SPA hosting | `RAILPACK_SPA_OUTPUT_DIR=apps/admin/dist`, `VITE_API_URL` |
-| `culinaryos-web` | `@culinaryos/app-web` | `pnpm --filter @culinaryos/app-web build` | Leave unset for native SPA hosting | `RAILPACK_SPA_OUTPUT_DIR=apps/web/dist`, `VITE_API_URL` |
+| `culinaryos-web` | `@culinaryos/app-web` | `pnpm --filter @culinaryos/app-web build` | Leave unset for native SPA hosting | `RAILPACK_SPA_OUTPUT_DIR=apps/web/dist`, `VITE_SAAS_URL` (preferred; legacy `VITE_API_URL` still honored as fallback) |
 
 Railpack installs from the pnpm lockfile before the build command. Web, Admin, and Marketing explicitly build from the unified monorepo root. The API starts TypeScript through its production `tsx` dependency because workspace packages export TypeScript source.
 
-[Railpack native SPA hosting](https://railpack.com/languages/node) serves static assets with Caddy and supports client-side routes. A custom start command disables SPA mode. Do not use the repository's interactive root `start` command for these services. Set `VITE_API_URL` / `NEXT_PUBLIC_API_URL` on each frontend **before building** to the API's public URL. Configure API healthcheck `/health` and readiness `/ready`, and frontend healthcheck `/`.
+[Railpack native SPA hosting](https://railpack.com/languages/node) serves static assets with Caddy and supports client-side routes. A custom start command disables SPA mode. Do not use the repository's interactive root `start` command for these services. Set `VITE_API_URL` / `NEXT_PUBLIC_API_URL` on each frontend **before building** to the API's public URL (`culinaryos-web` prefers `VITE_SAAS_URL`, with `VITE_API_URL` as legacy fallback). Configure API healthcheck `/health` and readiness `/ready`, and frontend healthcheck `/`.
 
 ### Deployment verification and rollback
 

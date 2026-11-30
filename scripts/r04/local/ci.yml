@@ -25,6 +25,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Fetch Rust dependencies
+        run: cargo fetch --locked
+
       - name: Verify Rust Cargo Workspace
         run: cargo test --locked --offline -p culinaryos-native
 

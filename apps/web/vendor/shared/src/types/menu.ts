@@ -80,4 +80,3 @@ export interface SelectedModifier {
   subModifiers?: SelectedModifier[];
   depth?: number;
 }
-

@@ -76,11 +76,20 @@ export function getLocalApiBase(): string {
 
 /**
  * SaaS cloud base URL (Repo 2): explicit VITE_SAAS_URL / CULINARYOS_SAAS_URL
- * only. Returns '' when unconfigured so callers fail closed (same-origin
+ * first, then the pre-split VITE_API_URL deployment variable (excluding the
+ * same-origin '/' sentinel, which preserves mock fallback). The legacy
+ * fallback exists for SaaS-side consumers (apps/web) during the R04
+ * transition; Repo 1 screens must read the explicit SaaS env instead,
+ * because their VITE_API_URL addresses the local workstation API.
+ * Returns '' when unconfigured so callers fail closed (same-origin
  * relative fetch or mock fallback) instead of hitting a guessed cloud.
  */
 export function getSaasApiBase(): string {
-  return readEnv('VITE_SAAS_URL') ?? readEnv('CULINARYOS_SAAS_URL') ?? '';
+  const explicit = readEnv('VITE_SAAS_URL') ?? readEnv('CULINARYOS_SAAS_URL');
+  if (explicit) return explicit;
+  const legacy = readEnv('VITE_API_URL');
+  if (legacy && legacy !== '/') return legacy;
+  return '';
 }
 
 export function getApiBase(): string {

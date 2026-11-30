@@ -23,7 +23,6 @@ const SURFACE_DETAILS = [
   { id: 'pos', icon: 'point_of_sale', shortcut: 'F1' },
   { id: 'kds', icon: 'soup_kitchen', shortcut: 'F2' },
   { id: 'admin', icon: 'admin_panel_settings', shortcut: 'F3' },
-  { id: 'web', icon: 'storefront', shortcut: 'F4' },
   { id: 'kitchenkit', icon: 'menu_book', shortcut: 'F5' },
   { id: 'ops', icon: 'monitoring', shortcut: 'F6' },
   { id: 'recipeos', icon: 'book_4', shortcut: 'F7' },
@@ -35,7 +34,7 @@ const SURFACES: SurfaceTab[] = SURFACE_DETAILS.map((detail) => {
   return {
     id: detail.id,
     name: app.label,
-    url: detail.id === 'web' ? `${url}menu/demo` : url,
+    url,
     icon: detail.icon,
     shortcut: detail.shortcut,
     port: app.port,
