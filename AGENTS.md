@@ -143,7 +143,7 @@ lands well under Toast's $799–999 per terminal, which is your undercut story.
 
 ## PART 3 — STAGE PLAN v1.3 (token-budgeted)
 
-> **Superseded Execution Plan:** This historical v1.3 table is superseded for active sequencing by the single canonical 3-Phase Dual-Track Plan in [docs/RECONSTRUCTION_EXECUTION_PLAN.md](docs/RECONSTRUCTION_EXECUTION_PLAN.md) (Track A Phases 1–3 + Track B Amber OS Design Package `docs/design/amber-os/`; `R04` 2-repo split cancelled; `R03` native Rust GUI deferred behind pilot telemetry and Stage 3.3 owner Go/No-Go gate).
+> **Superseded Execution Plan:** This historical v1.3 table is superseded for active sequencing by the single canonical 3-Phase Dual-Track Plan in [docs/RECONSTRUCTION_EXECUTION_PLAN.md](docs/RECONSTRUCTION_EXECUTION_PLAN.md) (Track A Phases 1–3 + Track B Amber OS Design Package `docs/design/amber-os/`; `R04` 2-repo split reinstated per 2026-11-29 owner directive — Local Rust Client/Server vs Private SaaS/Marketing Website + SaaS-to-Rust bridge, sequenced post-`v1.3.2` pin with parallel architecture audit; `R03` native Rust GUI deferred behind pilot telemetry and Stage 3.3 owner Go/No-Go gate).
 
 | Stage | Work | Exit criteria | Est. agent tokens |
 |---|---|---|---|
