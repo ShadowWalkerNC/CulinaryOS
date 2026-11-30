@@ -1,0 +1,9 @@
+# culinaryos-saas (Repo 2, private) workspace root — R04 template.
+# apps/web carries vendor/ snapshots; no path reaches into Repo 1.
+packages:
+  - 'apps/web'
+  - 'apps/marketing'
+  - 'apps/kitchenkit'
+  - 'apps/ops'
+  - 'packages/cloud-bridge-server'
+  - 'supabase'

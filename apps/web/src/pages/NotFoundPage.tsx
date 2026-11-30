@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { MarketingHeader, UtensilsCrossed, ArrowRight, Button } from '@culinaryos/ui';
+import { MarketingHeader, UtensilsCrossed, ArrowRight, Button } from '../../vendor/ui/src/index.js';
 
 export function NotFoundPage() {
   const navigate = useNavigate();

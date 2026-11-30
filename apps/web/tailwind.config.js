@@ -1,4 +1,4 @@
-import uiPreset from '../../packages/ui/tailwind.preset.js';
+import uiPreset from './vendor/ui/tailwind.preset.js';
 
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -6,7 +6,7 @@ export default {
   content: [
     './index.html',
     './src/**/*.{js,ts,jsx,tsx}',
-    '../../packages/ui/src/**/*.{js,ts,jsx,tsx}',
+    './vendor/**/*.{js,ts,jsx,tsx}',
   ],
   theme: {
     extend: {},

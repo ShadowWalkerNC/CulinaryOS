@@ -21,10 +21,10 @@ import {
   ShieldCheck,
   Building,
   Button,
-} from '@culinaryos/ui';
-import { getApiBase, apiHeaders } from '@culinaryos/shared';
+} from '../../vendor/ui/src/index.js';
+import { getSaasApiBase, apiHeaders } from '../../vendor/shared/src/index.js';
 
-const API = getApiBase();
+const API = getSaasApiBase();
 
 interface JobPosting {
   id: string;

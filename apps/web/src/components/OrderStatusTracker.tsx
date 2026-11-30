@@ -14,7 +14,7 @@ import {
   Utensils,
   Share2,
   Button,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 interface Props {
   orderId: string;

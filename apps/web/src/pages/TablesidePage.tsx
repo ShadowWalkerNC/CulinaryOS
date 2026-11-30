@@ -8,7 +8,7 @@ import { nanoid } from '../lib/nanoid';
 import {
   type DaypartSchedule,
   resolveEffectivePrice,
-} from '@culinaryos/shared';
+} from '../../vendor/shared/src/index.js';
 import {
   UtensilsCrossed,
   CreditCard,
@@ -31,7 +31,7 @@ import {
   Receipt,
   Droplets,
   HelpCircle,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 type TablesideMode = 'view' | 'pay' | 'order';
 

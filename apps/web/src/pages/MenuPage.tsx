@@ -7,9 +7,9 @@ import { CartDrawer } from '../components/CartDrawer';
 import { CheckoutDrawer } from '../components/CheckoutDrawer';
 import type { CartItem, CartState, MenuItem, CartModifier, OrderMode } from '../types';
 import { nanoid } from '../lib/nanoid';
-import { generateSchemaOrg } from '@culinaryos/seo-tools';
-import { generateMenuPdf, generateQrDataUrl } from '@culinaryos/pdf-tools';
-import type { ProjectSchema, MenuSchema } from '@culinaryos/types';
+import { generateSchemaOrg } from '../../vendor/seo-tools/src/index.js';
+import { generateMenuPdf, generateQrDataUrl } from '../../vendor/pdf-tools/src/index.js';
+import type { ProjectSchema, MenuSchema } from '../../vendor/types/src/index.js';
 import {
   ShoppingBag,
   Search,
@@ -24,7 +24,7 @@ import {
   ArrowLeft,
   Button,
   Printer,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 function emptyCart(): CartState {
   return { items: [], total: 0, itemCount: 0 };

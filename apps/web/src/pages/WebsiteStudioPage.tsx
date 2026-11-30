@@ -4,10 +4,10 @@ import {
   TEMPLATE_NAMES,
   BUILTIN_TEMPLATES,
   getTemplateManifest,
-} from '@culinaryos/template-engine';
-import { generateSchemaOrg } from '@culinaryos/seo-tools';
-import { generateMenuPdf, generateQrDataUrl } from '@culinaryos/pdf-tools';
-import type { BusinessType, StyleTemplate, ProjectSchema, MenuSchema } from '@culinaryos/types';
+} from '../../vendor/template-engine/src/index.js';
+import { generateSchemaOrg } from '../../vendor/seo-tools/src/index.js';
+import { generateMenuPdf, generateQrDataUrl } from '../../vendor/pdf-tools/src/index.js';
+import type { BusinessType, StyleTemplate, ProjectSchema, MenuSchema } from '../../vendor/types/src/index.js';
 import {
   MarketingHeader,
   Smartphone,
@@ -33,7 +33,7 @@ import {
   Mail,
   QrCode,
   Button,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 // Style archetypes with color palettes
 interface StyleTheme {

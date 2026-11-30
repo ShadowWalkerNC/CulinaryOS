@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import type { CartState, OrderMode } from '../types';
-import { Button, ShoppingBag, X, Plus, Minus, Trash2, ArrowRight, Clock, Sparkles } from '@culinaryos/ui';
+import { Button, ShoppingBag, X, Plus, Minus, Trash2, ArrowRight, Clock, Sparkles } from '../../vendor/ui/src/index.js';
 
 interface Props {
   cart: CartState;

@@ -1,5 +1,5 @@
 import { useParams, useNavigate } from 'react-router-dom';
-import { ChevronLeft, Button } from '@culinaryos/ui';
+import { ChevronLeft, Button } from '../../vendor/ui/src/index.js';
 import { OrderStatusTracker } from '../components/OrderStatusTracker';
 
 export function OrderStatusPage() {

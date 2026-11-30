@@ -16,6 +16,8 @@ function staticViteEnv(): Record<string, string | undefined> {
       VITE_TENANT_ID: env.VITE_TENANT_ID,
       VITE_DEVICE_API_KEY: env.VITE_DEVICE_API_KEY,
       VITE_INTERNAL_API_KEY: env.VITE_INTERNAL_API_KEY,
+      VITE_SAAS_URL: env.VITE_SAAS_URL,
+      CULINARYOS_SAAS_URL: env.CULINARYOS_SAAS_URL,
     };
   } catch {
     return {};
@@ -48,7 +50,11 @@ export function normalizeLocalApiBase(value: string): string {
   return value.replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://127.0.0.1');
 }
 
-export function getApiBase(): string {
+/**
+ * Local workstation base URL (Repo 1): loopback, same-LAN-host :3000, or an
+ * explicitly configured local VITE_API_URL (LAN IPs/domains honored).
+ */
+export function getLocalApiBase(): string {
   const envUrl = readEnv('VITE_API_URL');
   // Packaged clients use their own nginx /v1 proxy on any LAN IP or domain.
   if (envUrl === '/') return '';
@@ -66,6 +72,19 @@ export function getApiBase(): string {
     }
   }
   return envUrl ? normalizeLocalApiBase(envUrl) : 'http://127.0.0.1:3000';
+}
+
+/**
+ * SaaS cloud base URL (Repo 2): explicit VITE_SAAS_URL / CULINARYOS_SAAS_URL
+ * only. Returns '' when unconfigured so callers fail closed (same-origin
+ * relative fetch or mock fallback) instead of hitting a guessed cloud.
+ */
+export function getSaasApiBase(): string {
+  return readEnv('VITE_SAAS_URL') ?? readEnv('CULINARYOS_SAAS_URL') ?? '';
+}
+
+export function getApiBase(): string {
+  return getLocalApiBase();
 }
 
 export function getTenantId(fallback?: string): string {

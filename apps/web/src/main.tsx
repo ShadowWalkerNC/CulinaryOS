@@ -1,7 +1,7 @@
 import React            from 'react';
 import ReactDOM         from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { ErrorBoundary } from '@culinaryos/ui';
+import { ErrorBoundary } from '../vendor/ui/src/index.js';
 import './index.css';
 import { LandingPage } from './pages/LandingPage';
 import { MenuPage } from './pages/MenuPage';

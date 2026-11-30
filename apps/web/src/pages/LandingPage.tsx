@@ -34,7 +34,7 @@ import {
   UtensilsCrossed,
   Package,
   Users,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 interface DeviceRole {
   id: string;

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { CartState, OrderMode, CustomerInfo, OnlineOrder, PaymentMethod } from '../types';
 import { nanoid } from '../lib/nanoid';
 import { saveOrder } from '../lib/orderStore';
-import { Button, X, CreditCard, Smartphone, Store, ShieldCheck, CheckCircle2, Lock, ArrowRight } from '@culinaryos/ui';
+import { Button, X, CreditCard, Smartphone, Store, ShieldCheck, CheckCircle2, Lock, ArrowRight } from '../../vendor/ui/src/index.js';
 
 interface Props {
   cart: CartState;

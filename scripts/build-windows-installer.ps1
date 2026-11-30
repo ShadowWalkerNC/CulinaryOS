@@ -70,7 +70,7 @@ Write-Host "[2/5] Copying release binary and assets..." -ForegroundColor Yellow
 Copy-Item $ExeSource (Join-Path $StagingDir "culinaryos-desktop.exe")
 
 # 3. Copy Application Dist Bundles
-$AppsToBundle = @("admin", "pos", "kds", "kitchenkit", "web", "ops", "display", "desktop")
+$AppsToBundle = @("admin", "pos", "kds", "kitchenkit", "ops", "display", "desktop")
 if (-not $SkipWebBuild) {
     $Filters = foreach ($app in $AppsToBundle) {
         $Package = Get-Content -LiteralPath "apps/$app/package.json" -Raw | ConvertFrom-Json
