@@ -32,6 +32,12 @@ import {
 import { apiHeaders, getApiBase } from '@culinaryos/shared';
 
 const API = getApiBase();
+// Public job board lives in the SaaS storefront (Repo 2). Read the explicit
+// SaaS URL only: in this local app VITE_API_URL means the workstation API,
+// so the shared resolver's legacy fallback must not apply. Dev fallback is
+// the local storefront server.
+const SAAS_BASE = (import.meta.env.VITE_SAAS_URL as string | undefined) ?? '';
+const JOBS_BOARD_URL = `${SAAS_BASE || 'http://localhost:5176'}/jobs`;
 
 interface StaffRow {
   user_id?: string;
@@ -350,7 +356,7 @@ export function StaffPage() {
           </div>
 
           <a
-            href="http://localhost:5176/jobs"
+            href={JOBS_BOARD_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition"
@@ -654,7 +660,7 @@ export function StaffPage() {
                     {j.status.toUpperCase()}
                   </Badge>
                   <a
-                    href="http://localhost:5176/jobs"
+                    href={JOBS_BOARD_URL}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs font-bold text-primary hover:underline flex items-center gap-1"

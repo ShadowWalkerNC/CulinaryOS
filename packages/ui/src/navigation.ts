@@ -2,7 +2,6 @@ import {
   BookOpen,
   ChefHat,
   Laptop,
-  ShoppingBag,
   Tablet,
   TrendingUp,
   Tv,
@@ -16,7 +15,6 @@ export type CulinaryAppId =
   | 'admin'
   | 'kitchenkit'
   | 'ops'
-  | 'web'
   | 'recipeos'
   | 'desktop';
 
@@ -75,14 +73,6 @@ export const CULINARY_APP_MODULES: readonly CulinaryAppModule[] = [
     port: 5177,
     group: 'operations',
     icon: TrendingUp,
-  },
-  {
-    id: 'web',
-    label: 'Guest Storefront',
-    description: 'Public menu, ordering, and order tracking',
-    port: 5176,
-    group: 'guest',
-    icon: ShoppingBag,
   },
   {
     id: 'recipeos',

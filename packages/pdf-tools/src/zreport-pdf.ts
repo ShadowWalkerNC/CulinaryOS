@@ -94,7 +94,7 @@ export function generateZReportPdf(
   drawRow('Opening Float', `$${(report.cashReconciliation.openingFloatCents / 100).toFixed(2)}`);
   drawRow('Expected Drawer Total', `$${(report.cashReconciliation.expectedInDrawerCents / 100).toFixed(2)}`);
   drawRow('Actual Cash Counted', `$${((report.cashReconciliation.actualCountedCents || 0) / 100).toFixed(2)}`);
-  
+
   const overShort = report.cashReconciliation.overShortCents || 0;
   const overShortText = overShort >= 0 ? `+$${(overShort / 100).toFixed(2)} (OVER)` : `-$${(Math.abs(overShort) / 100).toFixed(2)} (SHORT)`;
   drawRow('Cash Over / Short Variance', overShortText, true);

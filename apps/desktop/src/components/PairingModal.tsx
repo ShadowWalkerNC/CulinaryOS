@@ -47,7 +47,6 @@ export function PairingModal({ isOpen, onClose }: PairingModalProps) {
     desktop: { port: 5180, path: '', name: 'Desktop Workstation', desc: 'Unified multi-surface restaurant workstation' },
     pos: { port: 5172, path: '', name: 'Handheld POS Terminal', desc: 'Server handheld ordering & tap-to-pay' },
     kds: { port: 5173, path: '', name: 'Kitchen KDS Screen', desc: 'Kitchen line & prep station display' },
-    tableside: { port: 5176, path: '/table/demo/1', name: 'Tableside Guest QR', desc: 'Dine-in self-ordering & split payment' },
     admin: { port: 5174, path: '', name: 'Admin Back-Office', desc: 'Manager dashboard, inventory & reports' },
   };
 

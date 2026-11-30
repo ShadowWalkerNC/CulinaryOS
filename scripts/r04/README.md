@@ -8,9 +8,9 @@ See `docs/R04_REPO_SPLIT_CONTRACT.md` for the binding partition.
 
 | Repo 1 `culinaryos-local` (public) | Repo 2 `culinaryos-saas` (private) |
 |---|---|
-| `apps/desktop`, `apps/pos`, `apps/kds`, `apps/admin`, `apps/display` | `apps/web`, `apps/marketing`, `apps/kitchenkit`, `apps/ops` |
-| `packages/native`, `packages/hardware`, `packages/ui`, `packages/shared`, `packages/agent-center`, `packages/db` | `supabase/`, `packages/cloud-bridge-server` |
-| `cli`, `mcp`, `mobile`, `tests/cli` | `apps/web/vendor/` (travels with the app) |
+| `apps/desktop`, `apps/pos`, `apps/kds`, `apps/admin`, `apps/display`, `apps/kitchenkit`, `apps/ops` | `apps/web`, `apps/marketing`, `apps/recipeos`, `apps/customer-web` (stub) |
+| `packages/native`, `packages/hardware`, `packages/ui`, `packages/shared`, `packages/config`, `packages/auth`, `packages/display`, all calculation engines, `packages/agent-center`, `packages/db` | `supabase/`, `packages/cloud-bridge-server`, `services/marketing-python/` |
+| `cli`, `mcp` (local servers), `mobile`, `tests/cli` | `apps/web/vendor/` (travels with the app); `mcp` post-pilot/marketing servers |
 
 ## Rules (enforced at rehearsal)
 

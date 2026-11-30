@@ -1,16 +1,35 @@
 # culinaryos-local (Repo 1, public) workspace root — R04 template.
+# Matches docs/R04_REPO_SPLIT_CONTRACT.md §1.1–1.2: all local apps
+# (pos, kds, admin, desktop, display, kitchenkit, ops) plus the full
+# transitive workspace:* closure their manifests require, and the
+# non-pnpm residents (native, hardware, db, agent-center) that travel
+# with the repo. Zero SaaS secrets, zero refs into Repo 2 paths.
 packages:
   - 'apps/desktop'
   - 'apps/pos'
   - 'apps/kds'
   - 'apps/admin'
   - 'apps/display'
+  - 'apps/kitchenkit'
+  - 'apps/ops'
   - 'packages/native'
   - 'packages/hardware'
   - 'packages/ui'
   - 'packages/shared'
+  - 'packages/config'
+  - 'packages/auth'
+  - 'packages/display'
+  - 'packages/accounting-engine'
+  - 'packages/ratio-engine'
+  - 'packages/prep-engine'
+  - 'packages/food-cost-engine'
+  - 'packages/labor-engine'
+  - 'packages/waste-engine'
   - 'packages/agent-center'
   - 'packages/db'
   - 'cli'
   - 'mcp'
   - 'mobile'
+  # Native (non-pnpm) residents that travel with Repo 1:
+  - 'apps/android-tv'
+  - 'apps/CulinaryOSHandheld'

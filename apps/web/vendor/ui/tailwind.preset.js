@@ -121,6 +121,10 @@ const preset = {
           '0%': { opacity: '0', transform: 'scale(0.95)' },
           '100%': { opacity: '1', transform: 'scale(1)' },
         },
+        slideIn: {
+          '0%': { opacity: '0', transform: 'translateX(100%)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
         pulseGlow: {
           '0%, 100%': { opacity: '1', transform: 'scale(1)' },
           '50%': { opacity: '0.6', transform: 'scale(1.04)' },
@@ -129,6 +133,7 @@ const preset = {
       animation: {
         fadeIn: 'fadeIn 0.2s ease-out',
         scaleUp: 'scaleUp 0.15s ease-out',
+        slideIn: 'slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both',
         pulseGlow: 'pulseGlow 2s ease-in-out infinite',
       },
     },

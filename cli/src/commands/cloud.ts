@@ -48,6 +48,7 @@ cloudCommand
       console.log(table(rows));
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Failed to inspect cloud status: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -67,6 +68,7 @@ cloudCommand
       console.log(`  Expires At: ${chalk.gray(String(payload.expiresAtEpochSeconds || 'active'))}\n`);
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Cloud demo enrollment failed: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -83,6 +85,7 @@ cloudCommand
       console.log(chalk.gray(`  State SHA-256 Digest: ${data.stateSha256 || 'verified'}\n`));
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Cloud sync failed: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -104,6 +107,7 @@ cloudCommand
       console.log(`  Customer:   ${chalk.gray(String(payload.customer_id || payload.customerId || 'unknown'))}\n`);
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Cloud connect failed: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -129,6 +133,7 @@ cloudCommand
       console.log(table(rows));
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Failed to list SaaS public keys: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -148,6 +153,7 @@ cloudCommand
       console.log(`  Deduplicated: ${chalk.gray(String(data.deduplicated ?? false))}\n`);
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Snapshot apply failed: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });
 
@@ -167,5 +173,6 @@ cloudCommand
       console.log(`  Deduplicated: ${chalk.gray(String(data.deduplicated ?? false))}\n`);
     } catch (err: any) {
       console.error(chalk.red(`\n✖ Order relay failed: ${err.message}\n`));
+      process.exitCode = 1;
     }
   });

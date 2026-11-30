@@ -368,4 +368,3 @@ export function calculateCumulativeShiftSavings(params: {
 
   return { totalSavedCents, cashOrdersCount, cardOrdersCount };
 }
-

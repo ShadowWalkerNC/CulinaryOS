@@ -30,7 +30,6 @@ export const DEFAULT_APP_TELEMETRY: Record<CulinaryAppId, { badge: string; isAle
   admin: { badge: '1 Location • 4 Pending Approvals' },
   kitchenkit: { badge: '3 Low Par Alerts', isAlert: true },
   ops: { badge: '28.4% COGS (Target 28%)' },
-  web: { badge: '12 Pickup Orders' },
   recipeos: { badge: '142 Active Recipes' },
   desktop: { badge: '3 Devices Synced' },
 };
