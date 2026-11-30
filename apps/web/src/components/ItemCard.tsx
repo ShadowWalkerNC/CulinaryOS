@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { MenuItem, CartModifier } from '../types';
 import { AllergenBadge } from './AllergenBadge';
-import { Button, Plus, Check, Utensils, Sparkles, SlidersHorizontal } from '@culinaryos/ui';
+import { Button, Plus, Check, Utensils, Sparkles, SlidersHorizontal } from '../../vendor/ui/src/index.js';
 
 interface Props {
   item: MenuItem;

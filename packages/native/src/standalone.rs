@@ -674,7 +674,6 @@ async fn get_diagnostics() -> Json<Value> {
             { "category": "Ports", "name": "Kitchen KDS Port 5173", "status": "PASS", "message": "KDS SPA bundle active on :5173" },
             { "category": "Ports", "name": "Back-Office Admin Port 5174", "status": "PASS", "message": "Admin SPA bundle active on :5174" },
             { "category": "Ports", "name": "KitchenKit Port 5175", "status": "PASS", "message": "KitchenKit SPA bundle active on :5175" },
-            { "category": "Ports", "name": "Guest Storefront Port 5176", "status": "PASS", "message": "Storefront SPA bundle active on :5176" },
             { "category": "Ports", "name": "CulinaryOps Port 5177", "status": "PASS", "message": "CulinaryOps SPA bundle active on :5177" },
             { "category": "Ports", "name": "Displays & RecipeOS Port 5178", "status": "PASS", "message": "Display SPA bundle active on :5178" },
             { "category": "Ports", "name": "Desktop Workstation Port 5180", "status": "PASS", "message": "Workstation shell active on :5180" },
@@ -4417,17 +4416,6 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             </span>
             <span class="shortcut-badge">F4</span>
           </button>
-          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/menu/demo', this)" title="Storefront (F5)">
-            <span class="rail-btn-main">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7" />
-                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-                <path d="M2 7h20v3a2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1-2 2 2 2 0 0 1-2-2Z" />
-              </svg>
-              <span class="nav-label">Storefront</span>
-            </span>
-            <span class="shortcut-badge">F5</span>
-          </button>
           <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/display/', this)" title="Wallboard (F6)">
             <span class="rail-btn-main">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -4578,8 +4566,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       kds: { url: '/kds/station/expo', index: 1 },
       admin: { url: '/admin/', index: 2 },
       kitchenkit: { url: '/kitchenkit/', index: 3 },
-      web: { url: '/menu/demo', index: 4 },
-      recipeos: { url: '/display/', index: 5 },
+      recipeos: { url: '/display/', index: 4 },
       ops: { url: '/ops/', index: -1 },
     };
 
@@ -4588,8 +4575,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       { label: 'Kitchen KDS Expo (F2)', run: () => switchSurface('/kds/station/expo', document.querySelectorAll('.nav-btn')[1]) },
       { label: 'Back-Office Admin (F3)', run: () => switchSurface('/admin/', document.querySelectorAll('.nav-btn')[2]) },
       { label: 'Prep & Ratio KitchenKit (F4)', run: () => switchSurface('/kitchenkit/', document.querySelectorAll('.nav-btn')[3]) },
-      { label: 'Guest Storefront (F5)', run: () => switchSurface('/menu/demo', document.querySelectorAll('.nav-btn')[4]) },
-      { label: 'TV Wallboard Display (F6)', run: () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[5]) },
+      { label: 'TV Wallboard Display (F6)', run: () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[4]) },
       { label: 'Open Cash Drawer (F8)', run: () => kickDrawer() },
       { label: 'End of Day Z-Report (F9)', run: () => openZReport() },
       { label: 'Pair Handheld / QR (F10)', run: () => openPairingModal() },
@@ -4821,8 +4807,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
         'F2': () => switchSurface('/kds/station/expo', document.querySelectorAll('.nav-btn')[1]),
         'F3': () => switchSurface('/admin/', document.querySelectorAll('.nav-btn')[2]),
         'F4': () => switchSurface('/kitchenkit/', document.querySelectorAll('.nav-btn')[3]),
-        'F5': () => switchSurface('/menu/demo', document.querySelectorAll('.nav-btn')[4]),
-        'F6': () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[5]),
+        'F6': () => switchSurface('/display/', document.querySelectorAll('.nav-btn')[4]),
         'F8': () => kickDrawer(),
         'F9': () => openZReport(),
         'F10': () => openPairingModal(),
@@ -5158,7 +5143,6 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
           <li><span>F2 — Kitchen Display System (/kds/)</span><span style="color:var(--emerald);">ONLINE</span></li>
           <li><span>F3 — Back-Office Admin &amp; MRP (/admin/)</span><span style="color:var(--emerald);">ONLINE</span></li>
           <li><span>F4 — KitchenKit Prep &amp; Yield (/kitchenkit/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F5 — Guest Storefront &amp; QR Menu (/menu/)</span><span style="color:var(--emerald);">ONLINE</span></li>
           <li><span>F6 — Wallboard &amp; Expo (/display/)</span><span style="color:var(--emerald);">ONLINE</span></li>
           <li><span>F7 — CulinaryOps Finance &amp; FLSA (/ops/)</span><span style="color:var(--emerald);">ONLINE</span></li>
         </ul>

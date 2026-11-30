@@ -1,0 +1,16 @@
+# culinaryos-local (Repo 1, public) workspace root — R04 template.
+packages:
+  - 'apps/desktop'
+  - 'apps/pos'
+  - 'apps/kds'
+  - 'apps/admin'
+  - 'apps/display'
+  - 'packages/native'
+  - 'packages/hardware'
+  - 'packages/ui'
+  - 'packages/shared'
+  - 'packages/agent-center'
+  - 'packages/db'
+  - 'cli'
+  - 'mcp'
+  - 'mobile'

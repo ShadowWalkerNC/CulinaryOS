@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import type { MenuItem, CartModifier } from '../types';
 import { AllergenBadge } from './AllergenBadge';
-import { Button, Plus, Minus, X, Check, ChevronRight } from '@culinaryos/ui';
+import { Button, Plus, Minus, X, Check, ChevronRight } from '../../vendor/ui/src/index.js';
 import {
   type ModifierGroup,
   type Modifier,
   calculateModifierGroupPrices,
-} from '@culinaryos/shared';
+} from '../../vendor/shared/src/index.js';
 
 interface Props {
   item: MenuItem | null;

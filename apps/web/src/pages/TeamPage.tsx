@@ -12,7 +12,7 @@ import {
   Sparkles,
   ArrowRight,
   Terminal,
-} from '@culinaryos/ui';
+} from '../../vendor/ui/src/index.js';
 
 interface LeadershipMember {
   name: string;

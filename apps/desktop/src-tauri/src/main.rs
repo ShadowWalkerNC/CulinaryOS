@@ -295,12 +295,11 @@ async fn main() {
     let mut main_router = service.clone().router();
 
     if let Some(apps_dir) = locate_workspace_apps_dir() {
-        let single_port_surfaces: [(&str, &str); 7] = [
+        let single_port_surfaces: [(&str, &str); 6] = [
             ("pos", "pos"),
             ("kds", "kds"),
             ("admin", "admin"),
             ("kitchenkit", "kitchenkit"),
-            ("menu", "web"),
             ("ops", "ops"),
             ("display", "display"),
         ];
@@ -349,7 +348,7 @@ async fn main() {
                 axum::routing::get(move |axum::extract::Path(file): axum::extract::Path<String>| {
                     let root = Arc::clone(&shared_dir_assets);
                     async move {
-                        let folders = ["pos", "kds", "admin", "kitchenkit", "web", "ops", "display", "desktop"];
+                        let folders = ["pos", "kds", "admin", "kitchenkit", "ops", "display", "desktop"];
                         for folder in &folders {
                             let p = root.join(folder).join("dist").join("assets").join(&file);
                             if p.is_file() {
@@ -384,12 +383,11 @@ async fn main() {
             );
 
         if env::var("CULINARYOS_LEGACY_PORTS").is_ok() || args.iter().any(|a| a == "--legacy-ports") {
-            let legacy_surfaces: [(&str, u16, &str); 8] = [
+            let legacy_surfaces: [(&str, u16, &str); 7] = [
                 ("POS Terminal", 5172, "pos"),
                 ("KDS Kitchen", 5173, "kds"),
                 ("Back-Office Admin", 5174, "admin"),
                 ("KitchenKit", 5175, "kitchenkit"),
-                ("Guest Storefront", 5176, "web"),
                 ("CulinaryOps", 5177, "ops"),
                 ("Display & RecipeOS", 5178, "display"),
                 ("Master Workstation", 5180, "desktop"),

@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
-import { getApiBase } from '@culinaryos/shared';
+import { getSaasApiBase } from '../../vendor/shared/src/index.js';
 import type { MenuData } from '../types';
 
-const API = getApiBase();
+const API = getSaasApiBase();
 
 const MOCK_MENU: MenuData = {
   restaurant: {

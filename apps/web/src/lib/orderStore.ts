@@ -1,7 +1,7 @@
-import { getApiBase } from '@culinaryos/shared';
+import { getSaasApiBase } from '../../vendor/shared/src/index.js';
 import type { OnlineOrder, OnlineOrderStatus } from '../types';
 
-const API = getApiBase();
+const API = getSaasApiBase();
 const STORAGE_KEY = 'culinaryos_online_orders';
 
 function loadStoredOrders(): Record<string, OnlineOrder> {
