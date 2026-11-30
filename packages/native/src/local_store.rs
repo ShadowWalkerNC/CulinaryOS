@@ -1,4 +1,5 @@
 use crate::cloud_bridge::{valid_bridge_id, MenuSnapshotPayload, RelayedOnlineOrder};
+use crate::utc_now_iso8601;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -235,6 +236,27 @@ pub enum TicketStatus {
     Bumped,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CourseHoldStatus {
+    Held,
+    Fired,
+}
+
+impl Default for CourseHoldStatus {
+    fn default() -> Self {
+        CourseHoldStatus::Fired
+    }
+}
+
+fn default_course_number() -> u32 {
+    1
+}
+
+fn default_depleted() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KitchenTicket {
@@ -244,6 +266,26 @@ pub struct KitchenTicket {
     pub station: String,
     pub status: TicketStatus,
     pub items: Vec<OrderLineItem>,
+    #[serde(default = "default_course_number")]
+    pub course_number: u32,
+    #[serde(default)]
+    pub course_hold_status: CourseHoldStatus,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_at: Option<String>,
+    #[serde(default = "default_depleted")]
+    pub depleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseFireLogEntry {
+    pub order_id: String,
+    pub course_number: u32,
+    pub fired_by: String,
+    pub fired_at: String,
+    pub ticket_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -596,6 +638,8 @@ pub struct StoreState {
     pub webhook_events: Vec<WebhookEventRecord>,
     #[serde(default)]
     pub commissary_transfers: BTreeMap<String, CommissaryTransferRecord>,
+    #[serde(default)]
+    pub course_fire_log: Vec<CourseFireLogEntry>,
 }
 
 pub type PersistedState = StoreState;
@@ -827,6 +871,7 @@ impl LocalStore {
             webhook_endpoints: BTreeMap::new(),
             webhook_events: Vec::new(),
             commissary_transfers: BTreeMap::new(),
+            course_fire_log: Vec::new(),
         }
     }
 
@@ -1260,6 +1305,18 @@ impl LocalStore {
         Ok(tickets)
     }
 
+    fn deplete_items(&mut self, items: &[OrderLineItem]) {
+        for item in items {
+            let recipe = recipe_for_menu_item(&item.menu_item_id);
+            for (pantry_id, qty_per_serving) in recipe {
+                let total_qty = qty_per_serving * (item.quantity as f64);
+                if let Some(pantry_item) = self.state.pantry.get_mut(pantry_id) {
+                    pantry_item.current_stock = (pantry_item.current_stock - total_qty).max(0.0);
+                }
+            }
+        }
+    }
+
     fn stage_kitchen_send(&mut self, order_id: &str) -> Result<Vec<KitchenTicket>, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
         let order = self
@@ -1272,47 +1329,190 @@ impl LocalStore {
                 "Cannot send empty order to kitchen",
             ));
         }
-        let was_already_sent = order.status == OrderStatus::Sent;
         order.status = OrderStatus::Sent;
         let table = order.table_number.clone();
         let order_items = order.items.clone();
 
-        // Deplete recipe pantry inventory once per order lifecycle
-        if !was_already_sent {
-            for item in &order_items {
-                let recipe = recipe_for_menu_item(&item.menu_item_id);
-                for (pantry_id, qty_per_serving) in recipe {
-                    let total_qty = qty_per_serving * (item.quantity as f64);
-                    if let Some(pantry_item) = self.state.pantry.get_mut(pantry_id) {
-                        pantry_item.current_stock = (pantry_item.current_stock - total_qty).max(0.0);
-                    }
-                }
-            }
-        }
-
-        let mut by_station: BTreeMap<String, Vec<OrderLineItem>> = BTreeMap::new();
+        // Split by (station, course): course 1 fires immediately, course 2+
+        // stages as held until an explicit fire-course call (P5c/A16).
+        let mut by_station_course: BTreeMap<(String, u32), Vec<OrderLineItem>> = BTreeMap::new();
         for item in &order_items {
-            by_station
-                .entry(item.station.clone())
+            by_station_course
+                .entry((item.station.clone(), item.course.max(1)))
                 .or_default()
                 .push(item.clone());
         }
 
+        let now = utc_now_iso8601();
         let mut created = Vec::new();
-        for (station, station_items) in by_station {
-            let ticket_id = format!("tkt-{order_id}-{station}");
+        for ((station, course), group_items) in by_station_course {
+            let ticket_id = format!("tkt-{order_id}-{station}-c{course}");
+            if let Some(existing) = self.state.tickets.get_mut(&ticket_id) {
+                // Re-send refreshes items/table only: firing state, timestamps,
+                // and depletion flags are preserved so a retry can neither
+                // re-hold a fired course nor deplete pantry twice.
+                existing.items = group_items;
+                existing.table_number = table.clone();
+                created.push(existing.clone());
+                continue;
+            }
+            let held = course >= 2;
+            if !held {
+                self.deplete_items(&group_items);
+            }
             let ticket = KitchenTicket {
                 id: ticket_id.clone(),
                 order_id: order_id.to_string(),
                 table_number: table.clone(),
                 station,
-                status: TicketStatus::Fired,
-                items: station_items,
+                status: if held { TicketStatus::Queued } else { TicketStatus::Fired },
+                items: group_items,
+                course_number: course,
+                course_hold_status: if held {
+                    CourseHoldStatus::Held
+                } else {
+                    CourseHoldStatus::Fired
+                },
+                created_at: now.clone(),
+                fired_at: if held { None } else { Some(now.clone()) },
+                depleted: !held,
             };
             self.state.tickets.insert(ticket_id, ticket.clone());
             created.push(ticket);
         }
         Ok(created)
+    }
+
+    /// Fire a held course: every held ticket for (order, course) transitions
+    /// to fired exactly once. Repeat fires find no held tickets (NotFound),
+    /// so retries can never duplicate production or pantry depletion (A16).
+    pub fn fire_course(
+        &mut self,
+        order_id: &str,
+        course: u32,
+        fired_by: &str,
+    ) -> Result<Vec<KitchenTicket>, LocalStoreError> {
+        if course < 2 {
+            return Err(LocalStoreError::InvalidInput(
+                "courseNumber must be 2 or greater",
+            ));
+        }
+        let status = self
+            .state
+            .orders
+            .get(order_id)
+            .map(|o| o.status.clone())
+            .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        if matches!(status, OrderStatus::Paid | OrderStatus::Voided) {
+            return Err(LocalStoreError::Conflict(
+                "Cannot fire course on a settled order",
+            ));
+        }
+        let held_ids: Vec<String> = self
+            .state
+            .tickets
+            .values()
+            .filter(|t| {
+                t.order_id == order_id
+                    && t.course_number == course
+                    && t.course_hold_status == CourseHoldStatus::Held
+                    && t.status != TicketStatus::Bumped
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        if held_ids.is_empty() {
+            return Err(LocalStoreError::NotFound(
+                "No held tickets for course on order",
+            ));
+        }
+        let now = utc_now_iso8601();
+        let mut fired = Vec::new();
+        for ticket_id in &held_ids {
+            let ticket = self
+                .state
+                .tickets
+                .get_mut(ticket_id)
+                .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+            ticket.course_hold_status = CourseHoldStatus::Fired;
+            ticket.status = TicketStatus::Fired;
+            ticket.fired_at = Some(now.clone());
+            if !ticket.depleted {
+                let items = ticket.items.clone();
+                self.deplete_items(&items);
+                if let Some(ticket) = self.state.tickets.get_mut(ticket_id) {
+                    ticket.depleted = true;
+                }
+            }
+            fired.push(
+                self.state
+                    .tickets
+                    .get(ticket_id)
+                    .cloned()
+                    .ok_or(LocalStoreError::NotFound("Ticket not found"))?,
+            );
+        }
+        self.state.course_fire_log.push(CourseFireLogEntry {
+            order_id: order_id.to_string(),
+            course_number: course,
+            fired_by: fired_by.to_string(),
+            fired_at: now.clone(),
+            ticket_ids: held_ids.clone(),
+        });
+        self.state.sync_outbox.push(serde_json::json!({
+            "type": "kds.course.fired",
+            "orderId": order_id,
+            "courseNumber": course,
+            "firedTicketIds": held_ids,
+            "firedBy": fired_by,
+            "firedAt": now
+        }));
+        self.save()?;
+        Ok(fired)
+    }
+
+    /// Hold a ticket for course pacing. The last fired_at is preserved as
+    /// evidence; only the hold flag and rail status change.
+    pub fn hold_ticket(&mut self, ticket_id: &str) -> Result<KitchenTicket, LocalStoreError> {
+        let ticket = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        ticket.course_hold_status = CourseHoldStatus::Held;
+        ticket.status = TicketStatus::Queued;
+        let updated = ticket.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    /// Fire a single held ticket from the rail. Pantry depletes only on the
+    /// first fire (hold/fire cycles never double-deplete).
+    pub fn fire_ticket(&mut self, ticket_id: &str) -> Result<KitchenTicket, LocalStoreError> {
+        let now = utc_now_iso8601();
+        let ticket = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        ticket.course_hold_status = CourseHoldStatus::Fired;
+        ticket.status = TicketStatus::Fired;
+        ticket.fired_at = Some(now);
+        let needs_deplete = !ticket.depleted;
+        let items = ticket.items.clone();
+        if needs_deplete {
+            self.deplete_items(&items);
+            if let Some(ticket) = self.state.tickets.get_mut(ticket_id) {
+                ticket.depleted = true;
+            }
+        }
+        let updated = self
+            .state
+            .tickets
+            .get(ticket_id)
+            .cloned()
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        self.save()?;
+        Ok(updated)
     }
 
     fn commit_cloud_mutation<T>(
@@ -3730,5 +3930,195 @@ mod tests {
         assert_eq!(sales, 8877); // 8200 cents subtotal + 677 cents tax (8.25%)
         assert!(cost > 0);
         assert!(bps > 0 && bps < 10000);
+    }
+
+    fn course_fire_fixture(course: u32) -> (tempfile::TempDir, LocalStore, OrderRecord) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalStore::open_or_init(&dir.path().join("course.db"), Uuid::from_u128(7)).unwrap();
+        let order = store
+            .create_order(
+                None,
+                "T-7".to_string(),
+                vec![
+                    ("item-caesar".to_string(), 1, 1, 1),
+                    ("item-margherita".to_string(), 1, 1, course),
+                ],
+            )
+            .unwrap();
+        (dir, store, order)
+    }
+
+    #[test]
+    fn send_stages_course_two_as_held_and_fires_course_one() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        let tickets = store.send_order_to_kitchen(&order.id).unwrap();
+        assert_eq!(tickets.len(), 2);
+
+        let course_one: Vec<_> = tickets.iter().filter(|t| t.course_number == 1).collect();
+        let held: Vec<_> = tickets
+            .iter()
+            .filter(|t| t.course_hold_status == CourseHoldStatus::Held)
+            .collect();
+        assert_eq!(course_one.len(), 1);
+        assert_eq!(course_one[0].status, TicketStatus::Fired);
+        assert!(course_one[0].fired_at.is_some());
+        assert!(!course_one[0].created_at.is_empty());
+        assert!(course_one[0].id.ends_with("-c1"));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].course_number, 2);
+        assert_eq!(held[0].status, TicketStatus::Queued);
+        assert_eq!(held[0].fired_at, None);
+        assert!(!held[0].depleted);
+        assert!(!held[0].created_at.is_empty());
+        assert!(held[0].id.ends_with("-c2"));
+
+        // Held tickets remain listed (expo oversight / reconnect) while the
+        // KDS rail filters them client-side on course_hold_status.
+        assert_eq!(store.list_tickets(None).len(), 2);
+    }
+
+    #[test]
+    fn fire_course_releases_held_tickets_exactly_once_and_logs() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let flour_before_send_fire = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        let fired = store.fire_course(&order.id, 2, "server-ana").unwrap();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(fired[0].status, TicketStatus::Fired);
+        assert!(fired[0].fired_at.is_some());
+        assert!(fired[0].depleted);
+        // Original line identity retained across the hold/fire cycle.
+        assert_eq!(fired[0].items.len(), 1);
+        assert_eq!(fired[0].items[0].menu_item_id, "item-margherita");
+        assert_eq!(fired[0].items[0].quantity, 1);
+
+        assert_eq!(store.state.course_fire_log.len(), 1);
+        let entry = &store.state.course_fire_log[0];
+        assert_eq!(entry.order_id, order.id);
+        assert_eq!(entry.course_number, 2);
+        assert_eq!(entry.fired_by, "server-ana");
+        assert_eq!(entry.ticket_ids, vec![fired[0].id.clone()]);
+        assert!(store.state.sync_outbox.iter().any(|e| e["type"] == "kds.course.fired"
+            && e["orderId"] == order.id
+            && e["courseNumber"] == 2));
+
+        // Held items deplete on fire (1x margherita -> 0.25 flour), once only.
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert!((flour_before_send_fire - flour_after - 0.25).abs() < 1e-6);
+        assert!(matches!(
+            store.fire_course(&order.id, 2, "server-ana"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert_eq!(store.state.course_fire_log.len(), 1);
+        let flour_repeat = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_repeat, flour_after);
+    }
+
+    #[test]
+    fn fire_course_validates_order_course_and_settlement() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+
+        assert!(matches!(
+            store.fire_course("ord-nope", 2, "server"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.fire_course(&order.id, 1, "server"),
+            Err(LocalStoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.fire_course(&order.id, 3, "server"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+
+        store
+            .settle_cash_order("op-fire-1", &order.id, order.total_cents)
+            .unwrap();
+        assert!(matches!(
+            store.fire_course(&order.id, 2, "server"),
+            Err(LocalStoreError::Conflict(_))
+        ));
+
+        let voided = store
+            .create_order(None, "T-8".to_string(), vec![("item-caesar".to_string(), 1, 1, 2)])
+            .unwrap();
+        store.send_order_to_kitchen(&voided.id).unwrap();
+        store.void_order(&voided.id).unwrap();
+        assert!(matches!(
+            store.fire_course(&voided.id, 2, "server"),
+            Err(LocalStoreError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn hold_and_fire_ticket_round_trip_preserves_evidence() {
+        let (_dir, mut store, order) = course_fire_fixture(1);
+        let tickets = store.send_order_to_kitchen(&order.id).unwrap();
+        let ticket_id = tickets[0].id.clone();
+        let fired_at = tickets[0].fired_at.clone().unwrap();
+        let flour_before = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        let held = store.hold_ticket(&ticket_id).unwrap();
+        assert_eq!(held.course_hold_status, CourseHoldStatus::Held);
+        assert_eq!(held.status, TicketStatus::Queued);
+        assert_eq!(held.fired_at, Some(fired_at));
+
+        let fired = store.fire_ticket(&ticket_id).unwrap();
+        assert_eq!(fired.course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(fired.status, TicketStatus::Fired);
+        assert!(fired.fired_at.is_some());
+        // Hold/fire cycles never double-deplete an already-fired ticket.
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_after, flour_before);
+
+        assert!(matches!(
+            store.hold_ticket("tkt-nope"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.fire_ticket("tkt-nope"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_ticket_json_loads_with_fired_defaults() {
+        let ticket: KitchenTicket = serde_json::from_value(serde_json::json!({
+            "id": "tkt-ord-1-hot",
+            "orderId": "ord-1",
+            "tableNumber": "T-1",
+            "station": "hot",
+            "status": "fired",
+            "items": []
+        }))
+        .unwrap();
+        assert_eq!(ticket.course_number, 1);
+        assert_eq!(ticket.course_hold_status, CourseHoldStatus::Fired);
+        assert!(ticket.depleted);
+        assert_eq!(ticket.fired_at, None);
+        assert_eq!(ticket.created_at, "");
+    }
+
+    #[test]
+    fn resend_after_fire_preserves_course_state_and_pantry() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let fired = store.fire_course(&order.id, 2, "server").unwrap();
+        let fired_at = fired[0].fired_at.clone().unwrap();
+        let flour_before = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        // A retried send must neither re-hold the fired course nor deplete again.
+        let resent = store.send_order_to_kitchen(&order.id).unwrap();
+        let course_two: Vec<_> = resent.iter().filter(|t| t.course_number == 2).collect();
+        assert_eq!(course_two.len(), 1);
+        assert_eq!(course_two[0].course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(course_two[0].status, TicketStatus::Fired);
+        assert_eq!(course_two[0].fired_at, Some(fired_at));
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_after, flour_before);
     }
 }

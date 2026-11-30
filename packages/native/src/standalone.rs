@@ -5,10 +5,11 @@ use crate::{
         SaasAddon, SaasEntitlementPayload, SignedSaasGrant,
     },
     local_store::{
-        calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, KitchenTicket, LocalStore,
+        calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, CourseHoldStatus, KitchenTicket, LocalStore,
         LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
         TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
     },
+    unix_now, utc_now_iso8601,
 };
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
@@ -30,7 +31,7 @@ use std::{
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -209,37 +210,6 @@ fn ok(status: StatusCode, data: Value) -> ApiReply {
     Ok((status, Json(json!({ "ok": true, "data": data }))))
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(1_700_000_000)
-}
-
-fn unix_secs_to_iso8601(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let time_of_day = secs % 86_400;
-    let hour = time_of_day / 3_600;
-    let minute = (time_of_day % 3_600) / 60;
-    let second = time_of_day % 60;
-    // Howard Hinnant civil-from-days algorithm in UTC.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
-fn utc_now_iso8601() -> String {
-    unix_secs_to_iso8601(unix_now())
-}
-
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
     let origin = req.headers().get(header::ORIGIN).filter(|origin| {
         origin.to_str().is_ok_and(|origin| {
@@ -324,6 +294,21 @@ fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &st
         TicketStatus::Fired => "cooking",
         TicketStatus::Bumped => "bumped",
     };
+    let hold_str = match ticket.course_hold_status {
+        CourseHoldStatus::Held => "held",
+        CourseHoldStatus::Fired => "fired",
+    };
+    let created_at = if ticket.created_at.is_empty() {
+        timestamp
+    } else {
+        ticket.created_at.as_str()
+    };
+    let fired_at = match (&ticket.fired_at, &ticket.course_hold_status) {
+        (Some(fired), _) => Value::String(fired.clone()),
+        // Legacy tickets staged before timestamps existed were fired at creation.
+        (None, CourseHoldStatus::Fired) => Value::String(timestamp.to_string()),
+        (None, CourseHoldStatus::Held) => Value::Null,
+    };
     let items: Vec<Value> = ticket
         .items
         .iter()
@@ -349,12 +334,15 @@ fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &st
         "tableNumber": ticket.table_number,
         "table_number": ticket.table_number,
         "table_label": ticket.table_number,
-        "course_number": 1,
-        "course_hold_status": "fired",
+        "course": ticket.course_number,
+        "course_number": ticket.course_number,
+        "course_hold_status": hold_str,
+        "courseHoldStatus": hold_str,
         "station": ticket.station,
         "status": status_str,
-        "created_at": timestamp,
-        "fired_at": timestamp,
+        "created_at": created_at,
+        "createdAt": created_at,
+        "fired_at": fired_at,
         "items": items,
         "ticket_items": items,
     })
@@ -465,7 +453,8 @@ impl StandaloneService {
             .route("/v1/orders/{id}/seat-split", get(get_seat_split_progress_handler))
             .route("/v1/orders/{id}/seat-split/settle-cash", post(settle_seat_cash_handler))
             .route("/v1/orders/{id}/seat-split/cancel", post(cancel_seat_split_handler))
-            .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler))
+            .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler).patch(fire_course_native_handler))
+            .route("/v1/kds/tickets/{id}/fire-course", patch(fire_course_native_handler).post(fire_course_native_handler))
             .route("/v1/orders/drawer/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/movement", post(drawer_movement_handler))
@@ -3034,17 +3023,42 @@ async fn post_86_native_handler(
 }
 
 async fn hold_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    ok(StatusCode::OK, json!({ "id": id, "status": "held", "course_hold_status": "held" }))
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let ticket = guard.store.hold_ticket(&id)?;
+    ok(
+        StatusCode::OK,
+        json!({
+            "ticketId": ticket.id,
+            "ticket_id": ticket.id,
+            "status": "queued",
+            "courseHoldStatus": "held",
+            "course_hold_status": "held"
+        }),
+    )
 }
 
 async fn fire_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    ok(StatusCode::OK, json!({ "id": id, "status": "cooking", "course_hold_status": "fired" }))
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let ticket = guard.store.fire_ticket(&id)?;
+    let fired_at = ticket.fired_at.clone().unwrap_or_else(utc_now_iso8601);
+    ok(
+        StatusCode::OK,
+        json!({
+            "ticketId": ticket.id,
+            "ticket_id": ticket.id,
+            "status": "fired",
+            "courseHoldStatus": "fired",
+            "course_hold_status": "fired",
+            "firedAt": fired_at,
+            "fired_at": fired_at
+        }),
+    )
 }
 
 async fn receive_po_native_handler(
@@ -3238,17 +3252,52 @@ async fn pay_order_native_handler(
 }
 
 async fn fire_course_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(order_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiReply {
-    let course = body.get("course").and_then(|v| v.as_u64()).unwrap_or(2);
+    let course_value = body
+        .get("courseNumber")
+        .or_else(|| body.get("course_number"))
+        .or_else(|| body.get("course"));
+    let course = match course_value {
+        None => 2,
+        Some(v) => v.as_u64().filter(|n| *n > 0 && *n <= u32::MAX as u64).ok_or_else(|| {
+            ApiError::from(LocalStoreError::InvalidInput("courseNumber must be 2 or greater"))
+        })? as u32,
+    };
+    let fired_by = body
+        .get("serverName")
+        .or_else(|| body.get("server_name"))
+        .or_else(|| body.get("firedBy"))
+        .or_else(|| body.get("fired_by"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("server");
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let fired = guard.store.fire_course(&order_id, course, fired_by)?;
+    let fired_at = fired
+        .iter()
+        .filter_map(|t| t.fired_at.clone())
+        .next()
+        .unwrap_or_else(utc_now_iso8601);
+    let ticket_ids: Vec<&str> = fired.iter().map(|t| t.id.as_str()).collect();
     ok(
         StatusCode::OK,
         json!({
             "orderId": order_id,
+            "order_id": order_id,
+            "courseNumber": course,
+            "course_number": course,
             "courseFired": course,
-            "status": "fired"
+            "status": "fired",
+            "firedTickets": fired.len(),
+            "firedCount": fired.len(),
+            "firedBy": fired_by,
+            "fired_by": fired_by,
+            "firedAt": fired_at,
+            "fired_at": fired_at,
+            "ticketIds": ticket_ids,
+            "ticket_ids": ticket_ids
         }),
     )
 }
@@ -5251,6 +5300,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unix_secs_to_iso8601;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -6772,5 +6822,167 @@ mod tests {
             !first_item["available"].as_bool().unwrap()
         );
         assert!(menu_res["data"]["updatedAt"].is_string());
+    }
+
+    #[tokio::test]
+    async fn fire_course_endpoints_release_held_courses_with_unified_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("fire-course-test.db");
+        let svc = StandaloneService::open(&db_path, Uuid::from_u128(4242), "test-secret".into()).unwrap();
+        let app = svc.clone().router();
+
+        let (s_create, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-fire-http",
+                "tableNumber": "T7",
+                "items": [
+                    { "menuItemId": "item-caesar", "quantity": 1, "seat": 1, "course": 1 },
+                    { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 2 },
+                    { "menuItemId": "item-tiramisu", "quantity": 1, "seat": 1, "course": 3 }
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_create, StatusCode::CREATED);
+
+        let (s_send, send_res) = test_request(&app, "PATCH", "/v1/orders/ord-fire-http/send", None, None).await;
+        assert_eq!(s_send, StatusCode::OK);
+        let sent = send_res["data"]["tickets"].as_array().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.iter().filter(|t| t["course_hold_status"] == "held").count(), 2);
+        assert_eq!(sent.iter().filter(|t| t["course_hold_status"] == "fired").count(), 1);
+
+        // POS path: PATCH /v1/kds/tickets/:orderId/fire-course (was 404 before).
+        let (s_fire2, fire2) = test_request(
+            &app,
+            "PATCH",
+            "/v1/kds/tickets/ord-fire-http/fire-course",
+            Some(json!({ "courseNumber": 2, "serverName": "ana" })),
+            None,
+        )
+        .await;
+        assert_eq!(s_fire2, StatusCode::OK);
+        assert_eq!(fire2["data"]["orderId"], "ord-fire-http");
+        assert_eq!(fire2["data"]["courseNumber"], 2);
+        assert_eq!(fire2["data"]["courseFired"], 2);
+        assert_eq!(fire2["data"]["firedTickets"], 1);
+        assert_eq!(fire2["data"]["firedCount"], 1);
+        assert_eq!(fire2["data"]["firedBy"], "ana");
+        assert!(fire2["data"]["firedAt"].is_string());
+
+        // CLI path: POST /v1/orders/:id/fire-course with snake_case keys.
+        let (s_fire3, fire3) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-fire-http/fire-course",
+            Some(json!({ "course_number": 3 })),
+            None,
+        )
+        .await;
+        assert_eq!(s_fire3, StatusCode::OK);
+        assert_eq!(fire3["data"]["course_number"], 3);
+        assert_eq!(fire3["data"]["firedTickets"], 1);
+        assert_eq!(fire3["data"]["fired_by"], "server");
+
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let listed = list_res["data"].as_array().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|t| t["course_hold_status"] == "fired"));
+        assert!(listed.iter().all(|t| t["fired_at"].is_string() && t["created_at"].is_string()));
+
+        // Repeat fire finds no held tickets: honest 404, never a duplicate fire.
+        let (s_refire, _) = test_request(
+            &app,
+            "PATCH",
+            "/v1/kds/tickets/ord-fire-http/fire-course",
+            Some(json!({ "courseNumber": 2 })),
+            None,
+        )
+        .await;
+        assert_eq!(s_refire, StatusCode::NOT_FOUND);
+
+        // Contract guards: course 1, unparseable course, unknown order.
+        for (method, uri, body, expected) in [
+            ("PATCH", "/v1/kds/tickets/ord-fire-http/fire-course", json!({ "courseNumber": 1 }), StatusCode::UNPROCESSABLE_ENTITY),
+            ("PATCH", "/v1/kds/tickets/ord-fire-http/fire-course", json!({ "courseNumber": "two" }), StatusCode::UNPROCESSABLE_ENTITY),
+            ("PATCH", "/v1/kds/tickets/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
+            ("POST", "/v1/orders/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
+        ] {
+            let (status, _) = test_request(&app, method, uri, Some(body), None).await;
+            assert_eq!(status, expected, "unexpected status for {method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hold_and_fire_ticket_endpoints_mutate_rail_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("hold-fire-test.db");
+        let svc = StandaloneService::open(&db_path, Uuid::from_u128(4343), "test-secret".into()).unwrap();
+        let app = svc.clone().router();
+
+        let (s_create, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-hold-http",
+                "tableNumber": "T3",
+                "items": [{ "menuItemId": "item-caesar", "quantity": 1, "seat": 1, "course": 1 }]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_create, StatusCode::CREATED);
+        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-hold-http/send", None, None).await;
+        assert_eq!(s_send, StatusCode::OK);
+
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let ticket_id = list_res["data"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(list_res["data"][0]["course_hold_status"], "fired");
+
+        let (s_hold, hold_res) = test_request(
+            &app,
+            "PATCH",
+            &format!("/v1/kds/tickets/{ticket_id}/hold"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_hold, StatusCode::OK);
+        assert_eq!(hold_res["data"]["status"], "queued");
+        assert_eq!(hold_res["data"]["course_hold_status"], "held");
+
+        let (_, relist) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        assert_eq!(relist["data"][0]["course_hold_status"], "held");
+        assert_eq!(relist["data"][0]["status"], "queued");
+
+        let (s_fire, fire_res) = test_request(
+            &app,
+            "PATCH",
+            &format!("/v1/kds/tickets/{ticket_id}/fire"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_fire, StatusCode::OK);
+        assert_eq!(fire_res["data"]["status"], "fired");
+        assert_eq!(fire_res["data"]["course_hold_status"], "fired");
+        assert!(fire_res["data"]["fired_at"].is_string());
+
+        for action in ["hold", "fire"] {
+            let (status, _) = test_request(
+                &app,
+                "PATCH",
+                &format!("/v1/kds/tickets/tkt-nope/{action}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
     }
 }
