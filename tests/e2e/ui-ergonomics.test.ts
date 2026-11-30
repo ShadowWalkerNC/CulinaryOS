@@ -56,7 +56,8 @@ export function calculateOklchContrast(l1: number, l2: number): number {
 }
 
 /**
- * Ticket Aging Tier metadata mapping matching KDS TicketCard contract.
+ * Ticket Aging Tier metadata mapping matching the canonical KDS contract
+ * (apps/kds/src/lib/aging.ts): <8m fresh, 8-15m warning, >=15m critical.
  */
 export type TicketAgingTier = 'fresh' | 'warning' | 'critical';
 
@@ -73,7 +74,7 @@ export function evaluateTicketAging(elapsedSeconds: number): TicketAgingMeta {
   const s = (elapsedSeconds % 60).toString().padStart(2, '0');
   const formatted = `${m}:${s}`;
 
-  if (elapsedSeconds < 600) {
+  if (elapsedSeconds < 480) {
     return {
       tier: 'fresh',
       badgeVariant: 'success',
@@ -82,12 +83,12 @@ export function evaluateTicketAging(elapsedSeconds: number): TicketAgingMeta {
       isFlashing: false,
     };
   }
-  if (elapsedSeconds < 1200) {
+  if (elapsedSeconds < 900) {
     return {
       tier: 'warning',
       badgeVariant: 'warning',
       label: formatted,
-      alertName: 'AMBER ALERT',
+      alertName: 'RUNNING LATE',
       isFlashing: false,
     };
   }
@@ -95,7 +96,7 @@ export function evaluateTicketAging(elapsedSeconds: number): TicketAgingMeta {
     tier: 'critical',
     badgeVariant: 'danger',
     label: formatted,
-    alertName: 'RED ALERT',
+    alertName: 'CRITICAL',
     isFlashing: true,
   };
 }
@@ -590,7 +591,7 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
   // F4.3: KDS Visual Aging Indicators
   // ----------------------------------------------------------------------------
   describe('F4.3: KDS Visual Aging Indicators', () => {
-    it('4.3.1 categorizes tickets < 10 mins (0 to 599s) as fresh with NORMAL status', () => {
+    it('4.3.1 categorizes tickets < 8 mins (0 to 479s) as fresh with NORMAL status', () => {
       const meta = evaluateTicketAging(300);
       expect(meta.tier).toBe('fresh');
       expect(meta.badgeVariant).toBe('success');
@@ -599,20 +600,20 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(meta.label).toBe('05:00');
     });
 
-    it('4.3.2 categorizes tickets 10-20 mins (600 to 1199s) as warning with AMBER ALERT', () => {
+    it('4.3.2 categorizes tickets 8-15 mins (480 to 899s) as warning with RUNNING LATE', () => {
       const meta = evaluateTicketAging(750);
       expect(meta.tier).toBe('warning');
       expect(meta.badgeVariant).toBe('warning');
-      expect(meta.alertName).toBe('AMBER ALERT');
+      expect(meta.alertName).toBe('RUNNING LATE');
       expect(meta.isFlashing).toBe(false);
       expect(meta.label).toBe('12:30');
     });
 
-    it('4.3.3 categorizes tickets >= 20 mins (1200s+) as critical with flashing RED ALERT', () => {
+    it('4.3.3 categorizes tickets >= 15 mins (900s+) as critical with flashing CRITICAL', () => {
       const meta = evaluateTicketAging(1320);
       expect(meta.tier).toBe('critical');
       expect(meta.badgeVariant).toBe('danger');
-      expect(meta.alertName).toBe('RED ALERT');
+      expect(meta.alertName).toBe('CRITICAL');
       expect(meta.isFlashing).toBe(true);
       expect(meta.label).toBe('22:00');
     });
@@ -622,9 +623,9 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(evaluateTicketAging(65).label).toBe('01:05');
     });
 
-    it('4.3.5 verifies animate-pulse class on red alert text in TicketCard.tsx', () => {
-      expect(ticketCardSource).toContain('text-red-500 font-black animate-pulse');
-      expect(ticketCardSource).toContain('RED ALERT');
+    it('4.3.5 verifies animate-pulse class on critical alert text in TicketCard.tsx', () => {
+      expect(ticketCardSource).toContain('text-[#FCA5A5] font-black animate-pulse');
+      expect(ticketCardSource).toContain('CRITICAL');
     });
   });
 
@@ -1049,20 +1050,20 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       expect(meta.label).toBe('00:00');
     });
 
-    it('2.5.2 ticket at 599s returns fresh; at 600s transitions to warning', () => {
-      const freshMeta = evaluateTicketAging(599);
-      const warnMeta = evaluateTicketAging(600);
+    it('2.5.2 ticket at 479s returns fresh; at 480s transitions to warning', () => {
+      const freshMeta = evaluateTicketAging(479);
+      const warnMeta = evaluateTicketAging(480);
       expect(freshMeta.tier).toBe('fresh');
       expect(warnMeta.tier).toBe('warning');
-      expect(warnMeta.alertName).toBe('AMBER ALERT');
+      expect(warnMeta.alertName).toBe('RUNNING LATE');
     });
 
-    it('2.5.3 ticket at 1199s returns warning; at 1200s transitions to critical', () => {
-      const warnMeta = evaluateTicketAging(1199);
-      const critMeta = evaluateTicketAging(1200);
+    it('2.5.3 ticket at 899s returns warning; at 900s transitions to critical', () => {
+      const warnMeta = evaluateTicketAging(899);
+      const critMeta = evaluateTicketAging(900);
       expect(warnMeta.tier).toBe('warning');
       expect(critMeta.tier).toBe('critical');
-      expect(critMeta.alertName).toBe('RED ALERT');
+      expect(critMeta.alertName).toBe('CRITICAL');
       expect(critMeta.isFlashing).toBe(true);
     });
 
@@ -1267,8 +1268,8 @@ describe('Tier 4: Real-World Application Scenarios', () => {
     let c2Status: 'held' | 'cooking' | 'ready' = 'held';
     let elapsedSeconds = 0;
 
-    // 2. Course 1 is cooking; timer reaches 8 mins (480s, Fresh tier)
-    elapsedSeconds = 480;
+    // 2. Course 1 is cooking; timer at 7:59 (479s, Fresh tier, just under 8m)
+    elapsedSeconds = 479;
     let meta = evaluateTicketAging(elapsedSeconds);
     expect(meta.tier).toBe('fresh');
 

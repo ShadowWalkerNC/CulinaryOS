@@ -154,7 +154,7 @@ export function Station() {
         setRecentlyBumped(prev => [
           ...prev.filter(r => r.ticket.id !== ticketId),
           { ticket: doomed, bumpedAt: Date.now() },
-        ]);
+        ].slice(-5));
       }
     };
     try {
@@ -190,7 +190,7 @@ export function Station() {
     setRecallKeepAlive(prev => [
       ...prev.filter(r => r.ticket.id !== ticketId),
       { ...rec, bumpedAt: Date.now() },
-    ]);
+    ].slice(-5));
   }, [setTickets, recentlyBumped]);
 
   // Prune expired recall entries every second; re-merge recalled tickets
@@ -224,6 +224,68 @@ export function Station() {
         : prev;
     });
   }, [recallKeepAlive, setTickets]);
+
+  // Bump-bar selection, clamped to the visible board
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  useEffect(() => {
+    setSelectedIndex((i) => Math.max(0, Math.min(i, Math.max(0, tickets.length - 1))));
+  }, [tickets.length]);
+
+  // Unified HID bump-bar / D-pad keymap (D12 Defect 4): Space bumps the
+  // selected ticket (oldest by default), 1-8 bump by board position, R recalls
+  // the most recent bump, S cycles stations, arrows move the selection.
+  // Held/voided tickets are never bumped; repeats are ignored for mutations.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      if (showSettingsModal || show86Modal) {
+        if (e.key === 'Escape') {
+          if (show86Modal) setShow86Modal(false);
+          else setShowSettingsModal(false);
+        }
+        return;
+      }
+      const k = e.key;
+      if (k === 'ArrowLeft' || k === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIndex((i) => Math.max(0, i - 1));
+        return;
+      }
+      if (k === 'ArrowRight' || k === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIndex((i) => Math.min(Math.max(0, tickets.length - 1), i + 1));
+        return;
+      }
+      if (e.repeat) return;
+      if (k === ' ') {
+        e.preventDefault();
+        const t = tickets[Math.min(selectedIndex, Math.max(0, tickets.length - 1))] ?? tickets[0];
+        if (t && t.courseHoldStatus !== 'held' && t.status !== 'voided') void handleBump(t.id);
+        return;
+      }
+      if (k >= '1' && k <= '8') {
+        const t = tickets[Number(k) - 1];
+        if (t) {
+          setSelectedIndex(Number(k) - 1);
+          if (t.courseHoldStatus !== 'held' && t.status !== 'voided') void handleBump(t.id);
+        }
+        return;
+      }
+      if (k === 'r' || k === 'R') {
+        const last = recentlyBumped[recentlyBumped.length - 1];
+        if (last) handleRecall(last.ticket.id);
+        return;
+      }
+      if (k === 's' || k === 'S') {
+        const order = STATIONS.map((s) => s.id);
+        const next = order[(order.indexOf(stationId) + 1) % order.length] ?? 'expo';
+        navigate(`/station/${next}`);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tickets, selectedIndex, recentlyBumped, showSettingsModal, show86Modal, handleBump, handleRecall, stationId, navigate]);
 
   // Quick scrap logging with tenant-aware headers (TicketCard falls back to a
   // hardcoded direct API call when this is not provided)
@@ -386,6 +448,12 @@ export function Station() {
 
           <CulinaryAppLauncher activeApp="kds" tone="dark" />
 
+          <div className="hidden xl:flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-400" aria-label="Keyboard shortcuts">
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">Space Bump</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">1-8</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">R Recall</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">S Station</kbd>
+          </div>
           <div className="hidden sm:flex items-center gap-1.5 bg-[#141923] border border-[#263248] px-2.5 py-1 rounded-lg text-[10px] text-slate-200 font-semibold">
             <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
             <span className="hidden sm:inline">{error ? 'Demo Mode' : 'Realtime'}</span>
@@ -503,11 +571,12 @@ export function Station() {
             </p>
           </div>
         )}
-        {tickets.map((t) => (
+        {tickets.map((t, idx) => (
           <TicketCard
             key={t.id}
             ticket={t}
             language={language}
+            selected={idx === selectedIndex}
             onBump={handleBump}
             onFire={handleFireCourse}
             onQuickScrap={handleQuickScrap}

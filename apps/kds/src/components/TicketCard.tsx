@@ -19,10 +19,18 @@ import {
   getApiBase,
   type SupportedLanguage,
 } from '@culinaryos/shared';
+import {
+  HOLD_ALERT_SECS,
+  HOLD_URGENT_SECS,
+  agingBand,
+  formatElapsed,
+  type AgingBand,
+} from '../lib/aging';
 
 interface Props {
   ticket: KitchenTicket;
   language?: SupportedLanguage;
+  selected?: boolean;
   onBump: (ticketId: string) => Promise<void>;
   onFire?: (ticketId: string) => Promise<void>;
   onQuickScrap?: (payload: {
@@ -33,40 +41,48 @@ interface Props {
   }) => Promise<void>;
 }
 
-/** Returns color + alert status based on elapsed seconds: <10m green, 10-20m amber, >20m crimson */
+/** Canonical aging bands: <8m fresh, 8–14m late, >=15m critical (see lib/aging.ts). */
 function getTimerMeta(secs: number): {
   badgeVariant: 'success' | 'warning' | 'danger';
   textColor: string;
   label: string;
   alertName: string;
+  band: AgingBand;
 } {
-  const m = Math.floor(secs / 60).toString().padStart(2, '0');
-  const s = (secs % 60).toString().padStart(2, '0');
-  const formatted = `${m}:${s}`;
-
-  if (secs < 600) {
+  const band = agingBand(secs);
+  const label = formatElapsed(secs);
+  if (band === 'fresh') {
     return {
       badgeVariant: 'success',
-      textColor: 'text-emerald-500 font-bold',
-      label: formatted,
+      textColor: 'text-[#34D399] font-bold',
+      label,
       alertName: 'NORMAL',
+      band,
     };
   }
-  if (secs < 1200) {
+  if (band === 'late') {
     return {
       badgeVariant: 'warning',
-      textColor: 'text-amber-500 font-bold',
-      label: formatted,
-      alertName: 'AMBER ALERT',
+      textColor: 'text-[#FBBF24] font-bold',
+      label,
+      alertName: 'RUNNING LATE',
+      band,
     };
   }
   return {
     badgeVariant: 'danger',
-    textColor: 'text-red-500 font-black animate-pulse',
-    label: formatted,
-    alertName: 'RED ALERT',
+    textColor: 'text-[#FCA5A5] font-black animate-pulse',
+    label,
+    alertName: 'CRITICAL',
+    band,
   };
 }
+
+const BAND_STRIP: Record<AgingBand, string> = {
+  fresh: 'bg-[#34D399]',
+  late: 'bg-[#FBBF24]',
+  critical: 'bg-[#FCA5A5]',
+};
 
 const STATUS_LABEL: Record<string, string> = {
   queued: 'QUEUED',
@@ -82,6 +98,7 @@ const STATUS_LABEL: Record<string, string> = {
 export function TicketCard({
   ticket,
   language = 'en',
+  selected = false,
   onBump,
   onFire,
   onQuickScrap,
@@ -106,20 +123,16 @@ export function TicketCard({
     });
   };
 
-  // Multi-course pacing alert: if held and order is >= 12 mins (720s) old
-  const isPacingAlert = isHeld && elapsed >= 720;
-  const isPacingUrgent = isHeld && elapsed >= 900;
+  // Multi-course pacing tiers: held >= 12m warns, held >= 15m is urgent.
+  const isPacingAlert = isHeld && elapsed >= HOLD_ALERT_SECS;
+  const isPacingUrgent = isHeld && elapsed >= HOLD_URGENT_SECS;
 
-  // Accent bar color at top of card
+  // Accent bar color at top of card: hold tiers win, else the canonical band.
   const topAccentColor = isPacingUrgent
     ? 'bg-red-600 animate-pulse'
     : isHeld
       ? 'bg-amber-500'
-      : elapsed >= 600
-        ? 'bg-red-500'
-        : elapsed >= 300
-          ? 'bg-amber-500'
-          : 'bg-emerald-600';
+      : BAND_STRIP[timer.band];
 
   async function handleQuickScrapSubmit(
     itemName: string,
@@ -148,13 +161,26 @@ export function TicketCard({
   }
 
   return (
-    <article className="bg-[#0B0E14] border-2 border-[#475569] text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:border-[#98A6BA] hover:shadow-lg">
+    <article
+      data-selected={selected || undefined}
+      className={`bg-[#0B0E14] border-2 text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:shadow-lg ${
+        selected
+          ? 'border-amber-400 ring-2 ring-amber-400/60'
+          : 'border-[#475569] hover:border-[#98A6BA]'
+      }`}
+    >
       {/* Top accent indicator strip */}
       <div className={`absolute top-0 left-0 right-0 h-1.5 ${topAccentColor}`} />
 
-      {/* Pacing Alert Warning Banner */}
+      {/* Pacing Alert Warning Banner: amber at >=12m, red pulse at >=15m */}
       {isPacingAlert && (
-        <div className="mt-1 px-2.5 py-1.5 bg-red-600 text-white font-black text-[11px] rounded-lg uppercase tracking-wider flex items-center justify-between animate-pulse">
+        <div
+          className={`mt-1 px-2.5 py-1.5 font-black text-[11px] rounded-lg uppercase tracking-wider flex items-center justify-between ${
+            isPacingUrgent
+              ? 'bg-red-600 text-white animate-pulse'
+              : 'bg-amber-500 text-slate-950'
+          }`}
+        >
           <div className="flex items-center gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>PACING ALERT: FIRE COURSE {ticket.courseNumber} NOW!</span>
