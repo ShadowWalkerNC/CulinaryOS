@@ -46,7 +46,7 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Mobile Bottom Navigation"
-      className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 z-40 shadow-lg px-2 pb-safe select-none"
+      className="fixed bottom-0 inset-x-0 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 z-40 shadow-lg px-2 pb-safe select-none"
     >
       <div className="flex items-center justify-around h-16 max-w-md mx-auto">
         {/* Left Two Tabs */}
@@ -57,20 +57,20 @@ export function MobileBottomNav({
               key={item.to}
               to={item.to}
               className={`flex-1 flex flex-col items-center justify-center min-h-[48px] py-1 transition-transform active:scale-[0.97] duration-75 relative ${
-                isActive ? 'text-orange-600 font-bold' : 'text-slate-500 hover:text-slate-800'
+                isActive ? 'text-amber-400 font-bold' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <div className="relative">
                 {item.icon}
                 {item.badge && (
-                  <span className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center ring-2 ring-white">
+                  <span className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center ring-2 ring-slate-950">
                     {item.badge}
                   </span>
                 )}
               </div>
               <span className="text-[10px] mt-0.5 tracking-tight">{item.label}</span>
               {isActive && (
-                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-orange-600" />
+                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-amber-500" />
               )}
             </NavLink>
           );
@@ -82,7 +82,7 @@ export function MobileBottomNav({
             type="button"
             onClick={onOpenQuickActions}
             aria-label="Open Quick Operational Actions"
-            className="w-13 h-13 min-h-[48px] min-w-[48px] rounded-full bg-slate-950 hover:bg-slate-800 text-white shadow-xl flex items-center justify-center border-3 border-white active:scale-[0.93] transition-transform duration-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+            className="w-12 h-12 min-h-[48px] min-w-[48px] rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-xl flex items-center justify-center border-4 border-[#0f131c] active:scale-[0.93] transition-transform duration-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <Plus className="w-6 h-6 stroke-[2.5]" />
           </button>
@@ -96,13 +96,13 @@ export function MobileBottomNav({
               key={item.to}
               to={item.to}
               className={`flex-1 flex flex-col items-center justify-center min-h-[48px] py-1 transition-transform active:scale-[0.97] duration-75 relative ${
-                isActive ? 'text-orange-600 font-bold' : 'text-slate-500 hover:text-slate-800'
+                isActive ? 'text-amber-400 font-bold' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <div>{item.icon}</div>
               <span className="text-[10px] mt-0.5 tracking-tight">{item.label}</span>
               {isActive && (
-                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-orange-600" />
+                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-amber-500" />
               )}
             </NavLink>
           );

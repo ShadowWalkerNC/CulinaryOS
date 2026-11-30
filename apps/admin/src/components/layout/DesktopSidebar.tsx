@@ -48,7 +48,8 @@ export function DesktopSidebar() {
       items: [
         { to: '/scheduling', label: 'Shift Roster & Labor', icon: <Clock className="w-4 h-4" /> },
         { to: '/operations', label: 'Checklists & Approvals', icon: <ClipboardList className="w-4 h-4" />, badge: '3' },
-        { to: '/tools', label: 'Floor Map & Hardware', icon: <LayoutGrid className="w-4 h-4" /> },
+        { to: '/reservations', label: 'Reservations Book', icon: <ClipboardList className="w-4 h-4" /> },
+        { to: '/displays', label: 'Displays & Signage', icon: <LayoutGrid className="w-4 h-4" /> },
       ],
     },
     {
@@ -61,12 +62,20 @@ export function DesktopSidebar() {
       ],
     },
     {
+      groupName: 'Marketing & Extensions',
+      items: [
+        { to: '/campaigns', label: 'Campaign Studio', icon: <Sparkles className="w-4 h-4" /> },
+        { to: '/tools', label: 'Extensions & Marketplace', icon: <LayoutGrid className="w-4 h-4" /> },
+      ],
+    },
+    {
       groupName: 'Administration & System',
       items: [
         { to: '/staff', label: 'Staff & Talent ATS', icon: <Users className="w-4 h-4" /> },
         { to: '/roles', label: 'RBAC Roles & Matrix', icon: <ShieldCheck className="w-4 h-4" /> },
         { to: '/health', label: 'System Health & Repair', icon: <Activity className="w-4 h-4" /> },
         { to: '/integrations', label: 'Integrations Hub', icon: <Radio className="w-4 h-4" /> },
+        { to: '/interagency/consent', label: 'Data Sharing Consents', icon: <ShieldCheck className="w-4 h-4" /> },
         { to: '/settings', label: 'Settings & Tax Routing', icon: <Settings className="w-4 h-4" /> },
       ],
     },

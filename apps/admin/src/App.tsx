@@ -26,6 +26,8 @@ import { IntegrationsPage } from './pages/Integrations';
 import { DisplaysPage } from './pages/DisplaysPage';
 import { InteragencyConsentPage } from './pages/InteragencyConsentPage';
 import { ChefsIntelligencePage } from './pages/ChefsIntelligencePage';
+import { CampaignStudio } from './pages/CampaignStudio';
+import { ReservationsPage } from './pages/ReservationsPage';
 
 export function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -57,6 +59,8 @@ export function App() {
                 <Route path="/purchasing" element={<PurchasingPage />} />
                 <Route path="/pantry" element={<PantryPage />} />
                 <Route path="/displays" element={<DisplaysPage />} />
+                <Route path="/campaigns" element={<CampaignStudio />} />
+                <Route path="/reservations" element={<ReservationsPage />} />
                 <Route path="/tools" element={<ToolsPage />} />
                 <Route path="/integrations" element={<IntegrationsPage />} />
                 <Route path="/interagency/consent" element={<InteragencyConsentPage />} />
