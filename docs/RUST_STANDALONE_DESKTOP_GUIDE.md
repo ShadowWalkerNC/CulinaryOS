@@ -42,6 +42,18 @@ cargo run --release --bin culinaryos-edge-daemon
 
 ---
 
+### Rotate a factory owner PIN on an existing desktop
+
+Stop CulinaryOS desktop and standalone server processes using the data directory, including older builds. Back up the database before running maintenance. In PowerShell 7, from the directory containing the updated desktop executable, run:
+
+```powershell
+Read-Host 'New owner PIN' -MaskInput | & .\culinaryos-desktop.exe --rotate-factory-owner-pin
+```
+
+The command uses the configured desktop data directory, requires an existing database, and only replaces the owner's factory credential. Choose 4–8 digits other than the demo PINs. Restart the workstation and sign in with the new PIN. The command exits without starting HTTP services. The updated binaries use an exclusive file lock for the database. Older binaries do not participate in that lock.
+
+Updated binaries write salted PIN records during provisioning, rotation and migration after sign-in. Older executables cannot authenticate those records. Keep a verified pre-upgrade backup and plan forward recovery for any transactions recorded after the upgrade before deciding whether a restore is appropriate.
+
 ## 3. Dual-Engine Storage Architecture
 
 1. **Zero-Config Embedded Mode (Default — No `DATABASE_URL` Required):**

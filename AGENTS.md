@@ -20,11 +20,12 @@ developer, marketer, and security lead. AI features are ACCESSORIES, never the
 core driver. Security and money-accuracy outrank shipping speed.
 
 ### Repo Facts (verify against main before acting)
-- Monorepo: pnpm workspaces + Turborepo, TypeScript. Apps: `pos`, `kds`, `admin`, `desktop`,
+- Monorepo: pnpm workspaces + Turborepo, TypeScript + Rust Cargo workspace (`packages/native`, `packages/hardware/daemon`, `apps/desktop/src-tauri`). Apps: `pos`, `kds`, `admin`, `desktop`,
   `web`, `marketing`, `ops`, `recipeos`, `kitchenkit`, `server` (Hono).
-- DB: Supabase Postgres, migrations V1–V17 (tenants, RLS, event bus, realtime,
-  Stripe, public-menu RLS, audit hardening, staff PINs, reservations,
-  multi-unit commissary).
+- Pilot 1 & Native Rust Authority: Pilot 1 = **Alley Katz** (`R02b`/Issue #18) running single-station (`127.0.0.1:3000`) whole-check cash + Z-report on the existing `"CulinaryOS"` React UI + Rust `packages/native/src/standalone.rs`. Post-pilot multi-terminal LAN & Cloud authority is **Rust `packages/native/src/site.rs` + PostgreSQL migrations `001–009`** (`packages/db/migrations/`), with Node/Hono backends (`apps/server`) frozen/retired post-pilot.
+- Desktop Launcher Architecture: `apps/desktop/src-tauri` is an Axum HTTP wrapper serving built React SPAs and launching `msedge --app` (`apps/desktop/src-tauri/src/main.rs`), NOT a Tauri WebView binary.
+- Design Tracks: Pilot 1 (`R02b`) stays on the existing `"CulinaryOS"` React UI (`ui-design-system` scope). **Track B Amber OS Design Package** (`docs/design/amber-os/`) is the read-only design feeder for deferred `R03` (native Rust GUI) and `R05b–g`.
+- DB: Legacy Supabase Postgres migrations V1–V17 and native PostgreSQL migrations `001–009`.
 - 23 API routes in `apps/server/src/routes/`. CLI in `cli/src/commands/`
   (10 groups). MCP server in `mcp/`.
 - Tests in `tests/` (adversarial, empirical stress, payments, hardware, e2e).
@@ -142,6 +143,8 @@ lands well under Toast's $799–999 per terminal, which is your undercut story.
 
 ## PART 3 — STAGE PLAN v1.3 (token-budgeted)
 
+> **Superseded Execution Plan:** This historical v1.3 table is superseded for active sequencing by the single canonical 3-Phase Dual-Track Plan in [docs/RECONSTRUCTION_EXECUTION_PLAN.md](docs/RECONSTRUCTION_EXECUTION_PLAN.md) (Track A Phases 1–3 + Track B Amber OS Design Package `docs/design/amber-os/`; `R04` 2-repo split reinstated per 2026-11-29 owner directive — Local Rust Client/Server vs Private SaaS/Marketing Website + SaaS-to-Rust bridge, sequenced post-`v1.3.2` pin with parallel architecture audit; `R03` native Rust GUI deferred behind pilot telemetry and Stage 3.3 owner Go/No-Go gate).
+
 | Stage | Work | Exit criteria | Est. agent tokens |
 |---|---|---|---|
 | 0 | Triage 14 `cursor/*` branches (merge/rebase/delete), tag v1.2.1, protect main, gitignore `test_output.log` + `tsconfig.tsbuildinfo`, secret scan `.env.example` | Clean main, first git tag, zero branches >30 days stale | ~150k |
@@ -206,8 +209,9 @@ Never commit values. Always use `.env.example`.
 - `pnpm run typecheck` is the reliable static check across all packages.
 - `pnpm build` — build the project.
 - Verified source style: use ESM `import`/`export` syntax in `.ts` sources; name test files `*.test.ts`.
-- Test suite: `bun test tests/server/` or tsx runner `node ./scripts/run-all-tests.cjs`.
+- Tooling on Windows: `bun` and `just` are **not** on Windows `PATH`; use `pnpm`, `node --import tsx`, `node ./scripts/run-all-tests.cjs`, and `cargo` (`cargo test --locked --offline -p culinaryos-native`, `cargo check --locked --offline --workspace`).
 - Seed data: `pnpm seed` (`scripts/seed.ts`). Local stack: `pnpm local:supabase`.
+- Design skill scope: `ui-design-system` applies to Pilot-1 `"CulinaryOS"` React surfaces only until Track B (`M3`) lands `amber-os-design-system` for deferred `R03`/`R05b–g`.
 
 ---
 

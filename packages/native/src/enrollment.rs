@@ -17,7 +17,7 @@ const FORMAT_VERSION: u32 = 1;
 pub struct Secret([u8; 32]);
 
 impl Secret {
-    fn generate() -> Result<Self, RegistryError> {
+    pub(crate) fn generate() -> Result<Self, RegistryError> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| RegistryError::RandomUnavailable)?;
         Ok(Self(bytes))
@@ -33,7 +33,7 @@ impl Secret {
         hex::encode(self.0)
     }
 
-    fn digest(&self) -> String {
+    pub(crate) fn digest(&self) -> String {
         hex::encode(Sha256::digest(self.0))
     }
 }
@@ -240,6 +240,15 @@ impl Registry {
         site: Site,
         operation: Operation,
     ) -> Result<(), RegistryError> {
+        self.authorized_device_id(credential, site, operation).map(|_| ())
+    }
+
+    pub(crate) fn authorized_device_id(
+        &self,
+        credential: &Secret,
+        site: Site,
+        operation: Operation,
+    ) -> Result<&str, RegistryError> {
         let device = self
             .state
             .devices
@@ -248,7 +257,8 @@ impl Registry {
         device
             .assignment
             .authorize(site, operation)
-            .map_err(RegistryError::Denied)
+            .map_err(RegistryError::Denied)?;
+        Ok(&device.id)
     }
 }
 

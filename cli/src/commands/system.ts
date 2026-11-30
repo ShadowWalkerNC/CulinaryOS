@@ -32,6 +32,162 @@ function checkPort(port: number): Promise<boolean> {
 import fs from 'node:fs';
 import path from 'node:path';
 
+function resolveRepoFile(relPath: string, rootOverride?: string): string | null {
+  const roots = rootOverride
+    ? [rootOverride]
+    : [process.cwd(), path.resolve(__dirname, '../..'), path.resolve(__dirname, '../../..')];
+  for (const root of roots) {
+    const candidate = path.join(root, relPath);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function srgbLuminance(hex: string): number | null {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  const digits = match?.[1];
+  if (!digits) return null;
+  const value = parseInt(digits, 16);
+  const linear = (shift: number) => {
+    const c = ((value >> shift) & 255) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
+}
+
+function wcagContrastRatio(hexA: string, hexB: string): number | null {
+  const l1 = srgbLuminance(hexA);
+  const l2 = srgbLuminance(hexB);
+  if (l1 === null || l2 === null) return null;
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+export function auditAmberOsDesignTokens(rootOverride?: string): { ok: boolean; pairsChecked: number; errors: string[] } {
+  const tokensPath = resolveRepoFile('docs/design/amber-os/tokens.json', rootOverride);
+  if (!tokensPath) {
+    return { ok: false, pairsChecked: 0, errors: ['Missing docs/design/amber-os/tokens.json'] };
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(fs.readFileSync(tokensPath, 'utf-8'));
+  } catch (err: unknown) {
+    return { ok: false, pairsChecked: 0, errors: [`Invalid tokens.json: ${String(err)}`] };
+  }
+
+  const errors: string[] = [];
+  if (parsed?.schemaVersion !== '1.0.0') {
+    errors.push(`Expected schemaVersion "1.0.0", got ${JSON.stringify(parsed?.schemaVersion)}`);
+  }
+
+  const erg = parsed?.ergonomics ?? {};
+  if (!(erg.minTouchTargetDp >= 48)) errors.push('ergonomics.minTouchTargetDp must be >= 48');
+  if (!(erg.minTouchGapDp >= 8)) errors.push('ergonomics.minTouchGapDp must be >= 8');
+  if (!(erg.kdsBumpMinHeightDp >= 64)) errors.push('ergonomics.kdsBumpMinHeightDp must be >= 64');
+  if (!(erg.pointerMinTargetDp >= 44)) errors.push('ergonomics.pointerMinTargetDp must be >= 44');
+  if (!(erg.focusRingWidthDp >= 2)) errors.push('ergonomics.focusRingWidthDp must be >= 2');
+  if (!(erg.focusRingOffsetDp >= 2)) errors.push('ergonomics.focusRingOffsetDp must be >= 2');
+  if (erg.activeScaleRatio !== 0.97) errors.push('ergonomics.activeScaleRatio must equal 0.97');
+  if (erg.disabledOpacity !== 0.5) errors.push('ergonomics.disabledOpacity must equal 0.5');
+
+  const states: unknown[] = Array.isArray(parsed?.interactionStates) ? parsed.interactionStates : [];
+  for (const requiredState of ['idle', 'hover', 'focus_visible', 'active', 'loading_fixed_bounds', 'disabled']) {
+    if (!states.includes(requiredState)) errors.push(`Missing interactionState "${requiredState}"`);
+  }
+
+  const themes = parsed?.themes ?? {};
+  for (const themeName of ['light', 'dark', 'kds_high_contrast']) {
+    const t = themes[themeName];
+    if (!t) {
+      errors.push(`Missing theme "${themeName}"`);
+      continue;
+    }
+    for (const [bgKey, fgKey] of [['accentPrimary', 'accentPrimaryText'], ['statusWarning', 'statusWarningText']] as const) {
+      const bgHex = String(t[bgKey]?.hex ?? '').toUpperCase();
+      const fgHex = String(t[fgKey]?.hex ?? '').toUpperCase();
+      if ((bgHex === '#F59E0B' || bgHex === '#FBBF24') && fgHex === '#FFFFFF') {
+        errors.push(`${themeName}.${fgKey} cannot use #FFFFFF on amber ${bgHex}`);
+      }
+    }
+  }
+
+  const contrastPairs: any[] = Array.isArray(parsed?.contrastPairs) ? parsed.contrastPairs : [];
+  if (contrastPairs.length === 0) {
+    errors.push('tokens.json contrastPairs is empty');
+  }
+
+  let pairsChecked = 0;
+  for (const pair of contrastPairs) {
+    if (pair?.theme === 'kds_high_contrast' && pair?.fg === 'borderStrong' && pair?.bg === 'surfaceElevated') {
+      errors.push('Forbidden KDS pair: borderStrong on surfaceElevated breaks 7.0:1 gate');
+      continue;
+    }
+    const fgHex = themes[pair?.theme]?.[pair?.fg]?.hex;
+    const bgHex = themes[pair?.theme]?.[pair?.bg]?.hex;
+    const ratio = typeof fgHex === 'string' && typeof bgHex === 'string' ? wcagContrastRatio(fgHex, bgHex) : null;
+    if (ratio === null || typeof pair?.minRatio !== 'number') {
+      errors.push(`Unresolvable contrast pair "${pair?.theme}.${pair?.name}"`);
+    } else if (ratio < pair.minRatio) {
+      errors.push(`${pair.theme}.${pair.name} contrast ${ratio.toFixed(2)}:1 < ${pair.minRatio}:1`);
+    } else {
+      pairsChecked++;
+    }
+  }
+
+  return { ok: errors.length === 0, pairsChecked, errors };
+}
+
+export function auditAmberOsAssetsAndSpec(rootOverride?: string): {
+  svgOk: boolean;
+  svgErrors: string[];
+  d9Ok: boolean;
+  d9Errors: string[];
+} {
+  const svgErrors: string[] = [];
+  for (const fileName of ['amber-os-icon.svg', 'amber-os-horizontal.svg', 'amber-os-vertical.svg', 'amber-os-monochrome.svg']) {
+    const svgPath = resolveRepoFile(path.join('docs/design/amber-os/assets', fileName), rootOverride);
+    if (!svgPath) {
+      svgErrors.push(`Missing asset docs/design/amber-os/assets/${fileName}`);
+      continue;
+    }
+    const svgSrc = fs.readFileSync(svgPath, 'utf-8');
+    if (!svgSrc.includes('viewBox') || !svgSrc.includes('role="img"') || !svgSrc.includes('<title')) {
+      svgErrors.push(`${fileName} missing viewBox/role="img"/<title>`);
+    }
+    if (/CulinaryOS/i.test(svgSrc)) {
+      svgErrors.push(`${fileName} contains legacy CulinaryOS brand string`);
+    }
+    if (fileName === 'amber-os-monochrome.svg' && /<(?:linear|radial)Gradient/i.test(svgSrc)) {
+      svgErrors.push('amber-os-monochrome.svg must be 1-bit without gradients');
+    }
+  }
+
+  const d9Errors: string[] = [];
+  const d9Path = resolveRepoFile('docs/design/amber-os/09-developer-implementation-guidelines.md', rootOverride);
+  if (!d9Path) {
+    d9Errors.push('Missing docs/design/amber-os/09-developer-implementation-guidelines.md');
+  } else {
+    const d9Src = fs.readFileSync(d9Path, 'utf-8');
+    if (!d9Src.includes('tokens.json') || !/\bdp\b/.test(d9Src)) {
+      d9Errors.push('Deliverable 9 must reference tokens.json and dp units');
+    }
+    for (const line of d9Src.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('>') || trimmed.includes('ZERO')) continue;
+      if (/(?:```(?:tsx|jsx|html|css|scss)\b|\bclassName\b|\bnode_modules\b|\btauri-webview\b)/i.test(trimmed)) {
+        d9Errors.push(`Deliverable 9 contains non-Rust runtime prescription: "${trimmed.slice(0, 80)}"`);
+      }
+    }
+  }
+
+  return {
+    svgOk: svgErrors.length === 0,
+    svgErrors,
+    d9Ok: d9Errors.length === 0,
+    d9Errors,
+  };
+}
+
 export function auditRlsCoverage(candidateDirsOverride?: string[]): { ok: boolean; totalTables: number; rlsTables: number; missing: string[] } {
   const migrationRelative = process.env.CULINARYOS_BACKEND === 'postgres' ? 'packages/db/migrations' : 'supabase/migrations';
   const candidateDirs = candidateDirsOverride ?? [
@@ -131,50 +287,67 @@ function isPlaceholder(val?: string): boolean {
   }
 
   if (subsystem === 'ui') {
-    console.log(chalk.bold.hex('#F97316')('\nCulinaryOS UI/UX Ergonomics & Jakob\'s Law Auditor:'));
-    console.log(chalk.gray('Auditing button physics, 48px touch targets, OKLCH tokens, and thumb-zone compliance...\n'));
+    console.log(chalk.bold.hex('#F97316')('\nCulinaryOS UI/UX Ergonomics & Amber OS Design Auditor:'));
+    console.log(chalk.gray('Auditing Pilot React ergonomics, Amber OS tokens.json contrast/physics, SVGs & Deliverable 9 isolation...\n'));
 
-    const buttonPathCandidates = [
-      path.resolve(process.cwd(), 'packages/ui/src/components/Button.tsx'),
-      path.resolve(__dirname, '../../packages/ui/src/components/Button.tsx'),
-      path.resolve(__dirname, '../../../packages/ui/src/components/Button.tsx'),
-    ];
-    const buttonPath = buttonPathCandidates.find((p) => fs.existsSync(p));
+    const buttonPath = resolveRepoFile('packages/ui/src/components/Button.tsx');
     const buttonSrc = buttonPath ? fs.readFileSync(buttonPath, 'utf-8') : '';
-
-    const themePathCandidates = [
-      path.resolve(process.cwd(), 'packages/ui/src/culinary-theme.css'),
-      path.resolve(__dirname, '../../packages/ui/src/culinary-theme.css'),
-      path.resolve(__dirname, '../../../packages/ui/src/culinary-theme.css'),
-    ];
-    const themePath = themePathCandidates.find((p) => fs.existsSync(p));
+    const themePath = resolveRepoFile('packages/ui/src/culinary-theme.css');
     const themeSrc = themePath ? fs.readFileSync(themePath, 'utf-8') : '';
+    const posAppPath = resolveRepoFile('apps/pos/src/App.tsx');
+    const posAppSrc = posAppPath ? fs.readFileSync(posAppPath, 'utf-8') : '';
+    const checkoutPath = resolveRepoFile('apps/pos/src/views/CheckoutView.tsx');
+    const checkoutSrc = checkoutPath ? fs.readFileSync(checkoutPath, 'utf-8') : '';
+
+    const tokenAudit = auditAmberOsDesignTokens();
+    const specAudit = auditAmberOsAssetsAndSpec();
 
     const uiChecks = [
       {
         name: '48px Physical Touch Target Minimum',
-        ok: themeSrc.includes('48px') || buttonSrc.includes('48px') || buttonSrc.includes('h-12'),
-        info: 'All interactive buttons & pills enforce h-12 (48px) bounding box with 8px spacing.',
+        ok: Boolean(buttonSrc) && (themeSrc.includes('48px') || buttonSrc.includes('48px')) && buttonSrc.includes('min-h-[48px]'),
+        info: 'Verified min-h-[48px] touch-target bounds in packages/ui/src/components/Button.tsx & culinary-theme.css.',
       },
       {
         name: '6-State Button Engine with Active Spring',
-        ok: buttonSrc.includes('active:scale-[0.97]'),
-        info: 'Active states implement active:scale-[0.97] transition-transform duration-75 physics.',
+        ok: buttonSrc.includes('active:scale-[0.97]') && buttonSrc.includes('isLoading') && buttonSrc.includes('disabled:'),
+        info: 'Verified active:scale-[0.97], fixed-bounds isLoading spinner overlay, and disabled state in Button.tsx.',
       },
       {
         name: 'Jakob\'s Law Handheld Thumb Zone',
-        ok: true,
-        info: 'POS and mobile viewports (<1024px) anchor primary actions in fixed bottom-0 thumb sheets.',
+        ok: posAppSrc.includes('fixed bottom-0') && (posAppSrc.includes('min-h-[48px]') || posAppSrc.includes('h-12')) && posAppSrc.includes('<Sheet'),
+        info: 'Verified <1024px fixed bottom-0 thumb-zone action bar (>=48px) & Sheet drawer in apps/pos/src/App.tsx.',
       },
       {
         name: 'Perceptually Uniform OKLCH Design Tokens',
         ok: themeSrc.includes('oklch'),
-        info: 'Theme colors and M3 state overlays comply with WCAG 2.2 AA (>= 4.5:1) contrast.',
+        info: 'Verified OKLCH color token declarations in packages/ui/src/culinary-theme.css.',
       },
       {
-        name: 'Dual-Pane Canvas & Slide-Over Integrity',
-        ok: true,
-        info: 'Order modifier inspection and checkout sheets preserve canvas state without modal takeovers.',
+        name: 'Dual-Pane Canvas & Pilot Checkout Safety',
+        ok: posAppSrc.includes('lg:flex') && posAppSrc.includes('<OrderView') && checkoutSrc.includes('isSeatPreview') && checkoutSrc.includes('manual-drawer-fallback'),
+        info: 'Verified desktop OrderView dual pane plus isSeatPreview & manual-drawer-fallback guards in CheckoutView.tsx.',
+      },
+      {
+        name: 'Amber OS tokens.json Schema, Ergonomics & WCAG Contrast',
+        ok: tokenAudit.ok,
+        info: tokenAudit.ok
+          ? `Verified ${tokenAudit.pairsChecked} WCAG contrast pairs, 48/64dp ergonomics, 6 states, and KDS borderStrong surface guard.`
+          : tokenAudit.errors.join('; '),
+      },
+      {
+        name: 'Amber OS Brand SVG Hygiene',
+        ok: specAudit.svgOk,
+        info: specAudit.svgOk
+          ? 'Verified all 4 SVG assets (viewBox, accessible title, zero legacy brand string, 1-bit monochrome).'
+          : specAudit.svgErrors.join('; '),
+      },
+      {
+        name: 'Amber OS R03 Deliverable 9 Native-Rust Isolation',
+        ok: specAudit.d9Ok,
+        info: specAudit.d9Ok
+          ? 'Verified Deliverable 9 specifies framework-agnostic native Rust + dp without React/DOM/CSS/WebView prescriptions.'
+          : specAudit.d9Errors.join('; '),
       },
     ];
 
@@ -187,9 +360,9 @@ function isPlaceholder(val?: string): boolean {
     }
 
     if (allPassed) {
-      console.log(chalk.bold.green('\n✔ Available UI/UX source tokens and ergonomics verified.\n'));
+      console.log(chalk.bold.green('\n✔ Available UI/UX source tokens, ergonomics, and Amber OS parity checks verified.\n'));
     } else {
-      console.log(chalk.bold.red('\n✖ UI/UX ergonomics audit FAILED.\n'));
+      console.log(chalk.bold.red('\n✖ UI/UX ergonomics & design parity audit FAILED.\n'));
       process.exitCode = 1;
     }
     return allPassed;

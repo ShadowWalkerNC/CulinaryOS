@@ -1,31 +1,36 @@
 use crate::{
     cloud_bridge::{
-        sign_entitlement_payload, CloudBridge, CloudBridgeError, RelayedOnlineOrder,
+        sign_entitlement_payload, CloudBridge, CloudBridgeError, Ed25519PublicKeyRegistry,
+        MenuSnapshotPayload, RelayedOnlineOrder,
         SaasAddon, SaasEntitlementPayload, SignedSaasGrant,
     },
     local_store::{
         calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, KitchenTicket, LocalStore,
-        LocalStoreError, OrderRecord, PurchaseOrderRecord, ReservationRecord, StaffRole,
-        TalentJobRecord, TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
-        WebhookEndpointRecord, WebhookEventRecord,
+        LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
+        TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
     },
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
-    http::{header, HeaderValue, Method, Request, StatusCode, Uri},
+    extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
+    io::{self, Write},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -33,6 +38,79 @@ struct InnerState {
     store: LocalStore,
     cloud: CloudBridge,
     saas_signing_secret: String,
+    saas_public_keys: Ed25519PublicKeyRegistry,
+    cloud_relay_token_digest: Option<[u8; 32]>,
+    pin_throttles: HashMap<String, PinThrottleState>,
+    sessions: HashMap<String, StandaloneSession>,
+}
+
+#[derive(Default)]
+struct PinThrottleState {
+    failures: u8,
+    level: u8,
+    retry_at: Option<Instant>,
+}
+
+struct StandaloneSession {
+    staff_id: Uuid,
+    role: StaffRole,
+    pin_digest: String,
+    issued_at: Instant,
+    expires_at: Instant,
+}
+
+impl InnerState {
+    fn authenticate_bearer_session(&mut self, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+        let token = headers.get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+            .map(|(_, token)| token)
+            .ok_or(LocalStoreError::Unauthorized)?;
+        let key = sha256_hex(token);
+        let session = self.sessions.get(&key).ok_or(LocalStoreError::Unauthorized)?;
+        if Instant::now() < session.expires_at {
+            if let Some(staff) = self.store.staff_by_id(session.staff_id) {
+                if staff.pin_digest == session.pin_digest && staff.role == session.role {
+                    return Ok(staff.clone());
+                }
+            }
+        }
+        self.sessions.remove(&key);
+        Err(LocalStoreError::Unauthorized.into())
+    }
+
+    fn issue_session(&mut self, staff: &StaffMember) -> Result<String, ApiError> {
+        let token = opaque_token("cos_sess_")?;
+        let now = Instant::now();
+        self.sessions.retain(|_, session| now < session.expires_at);
+        if self.sessions.len() >= 1024 {
+            if let Some(oldest) = self.sessions.iter().min_by_key(|(_, session)| session.issued_at)
+                .map(|(key, _)| key.clone())
+            {
+                self.sessions.remove(&oldest);
+            }
+        }
+        // ponytail: restart clears single-station sessions; use site.rs for durable site auth.
+        self.sessions.insert(sha256_hex(&token), StandaloneSession {
+            staff_id: staff.id,
+            role: staff.role.clone(),
+            pin_digest: staff.pin_digest.clone(),
+            issued_at: now,
+            expires_at: now + Duration::from_secs(12 * 60 * 60),
+        });
+        Ok(token)
+    }
+}
+
+fn opaque_token(prefix: &str) -> Result<String, ApiError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    Ok(format!("{prefix}{}", hex::encode(bytes)))
+}
+
+fn sha256_hex(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 #[derive(Clone)]
@@ -137,25 +215,35 @@ fn unix_now() -> u64 {
 }
 
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
-    if req.method() == Method::OPTIONS {
-        let mut res = StatusCode::NO_CONTENT.into_response();
-        let headers = res.headers_mut();
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    let origin = req.headers().get(header::ORIGIN).filter(|origin| {
+        origin.to_str().is_ok_and(|origin| {
+            matches!(origin, "http://127.0.0.1" | "http://localhost"
+                | "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+                || ["http://127.0.0.1:", "http://localhost:"].iter().any(|prefix| {
+                    origin.strip_prefix(prefix).is_some_and(|port| {
+                        port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+                    })
+                })
+        })
+    }).cloned();
+    let mut res = if req.method() == Method::OPTIONS {
+        if origin.is_some() { StatusCode::NO_CONTENT } else { StatusCode::FORBIDDEN }.into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = res.headers_mut();
+    headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("GET, POST, PATCH, PUT, DELETE, OPTIONS"),
         );
-        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
-        return res;
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type, authorization, x-tenant-id, x-idempotency-key, idempotency-key"),
+        );
     }
-    let mut res = next.run(req).await;
-    let headers = res.headers_mut();
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, PATCH, PUT, DELETE, OPTIONS"),
-    );
-    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
     res
 }
 
@@ -253,11 +341,23 @@ impl StandaloneService {
         saas_signing_secret: String,
     ) -> Result<Self, LocalStoreError> {
         let store = LocalStore::open_or_init(db_path, site_id)?;
+        let saas_public_keys = Ed25519PublicKeyRegistry::parse(
+            &std::env::var("CULINARYOS_SAAS_ED25519_PUBKEYS").unwrap_or_default(),
+        ).unwrap_or_else(|_| {
+            eprintln!("Invalid CULINARYOS_SAAS_ED25519_PUBKEYS. No Ed25519 grant keys loaded.");
+            Ed25519PublicKeyRegistry::default()
+        });
         Ok(Self {
             inner: Arc::new(Mutex::new(InnerState {
                 store,
                 cloud: CloudBridge::new(),
                 saas_signing_secret,
+                saas_public_keys,
+                cloud_relay_token_digest: std::env::var("CULINARYOS_CLOUD_RELAY_TOKEN").ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| Sha256::digest(value.as_bytes()).into()),
+                pin_throttles: HashMap::new(),
+                sessions: HashMap::new(),
             })),
         })
     }
@@ -277,7 +377,6 @@ impl StandaloneService {
             .route("/ready", get(ready))
             .route("/v1/setup/status", get(setup_status))
             .route("/v1/setup/complete", post(setup_complete))
-            .route("/v1/setup/reset", post(setup_reset))
             .route("/v1/auth/pin-login", post(pin_login))
             .route("/v1/menu", get(list_menu))
             .route("/v1/menu/items", get(list_menu_items_native))
@@ -300,11 +399,11 @@ impl StandaloneService {
             .route("/v1/kds/tickets/{id}/fire", patch(fire_ticket_native_handler))
             .route("/v1/admin/staff", get(list_staff_handler).post(create_staff_handler))
             .route("/v1/admin/staff/{id}", patch(update_staff_handler))
-            .route("/v1/talent/applications", get(list_talent_applications_handler))
-            .route("/v1/talent/applications/{id}/stage", patch(update_talent_stage_handler))
-            .route("/v1/talent/applications/{id}/hire", post(hire_applicant_handler))
-            .route("/v1/talent/jobs", get(list_talent_jobs_handler).post(create_talent_job_handler))
-            .route("/v1/jobs", get(list_talent_jobs_handler))
+            .route("/v1/talent/applications", get(non_pilot_route))
+            .route("/v1/talent/applications/{id}/stage", patch(non_pilot_route))
+            .route("/v1/talent/applications/{id}/hire", post(non_pilot_route))
+            .route("/v1/talent/jobs", get(non_pilot_route).post(non_pilot_route))
+            .route("/v1/jobs", get(non_pilot_route))
             .route("/v1/pantry", get(list_pantry_handler))
             .route("/v1/pantry/par-levels", get(list_pantry_handler))
             .route("/v1/pantry/purchase-orders", get(list_purchase_orders_handler).post(create_purchase_order_handler))
@@ -328,16 +427,16 @@ impl StandaloneService {
             .route("/v1/reports/tip-pool/calculate", post(tip_pool_calculate_report_native_handler))
             .route("/v1/reports/tips/export/csv", get(tips_export_csv_native_handler))
             .route("/v1/payments/checkout", post(checkout_handler))
-            .route("/v1/payments/capture", post(capture_handler))
+            .route("/v1/payments/capture", post(non_pilot_route))
             .route("/v1/payments/cash-comp", post(cash_comp_handler))
-            .route("/v1/payments/refund", post(payments_refund_native_handler))
-            .route("/v1/payments/connect/link", post(payments_connect_link_native_handler))
+            .route("/v1/payments/refund", post(non_pilot_route))
+            .route("/v1/payments/connect/link", post(non_pilot_route))
             .route("/v1/orders/{id}/void", post(void_order_handler))
             .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler))
             .route("/v1/orders/{id}/pay", post(pay_order_native_handler))
             .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler))
-            .route("/v1/orders/drawer/open", post(open_drawer_handler))
-            .route("/v1/drawers/open", post(open_drawer_handler))
+            .route("/v1/orders/drawer/open", post(hardware_kick_drawer_handler))
+            .route("/v1/drawers/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/movement", post(drawer_movement_handler))
             .route("/v1/drawers/{id}", get(get_drawer_by_id_native_handler))
             .route("/v1/auth/verify-manager-pin", post(verify_manager_pin_handler))
@@ -402,6 +501,7 @@ impl StandaloneService {
             .route("/v1/cloud/demo-enroll", post(cloud_demo_enroll))
             .route("/v1/cloud/sync", post(cloud_sync))
             .route("/v1/cloud/inbound-orders", post(cloud_inbound_order))
+            .route("/v1/menu/snapshot/apply", post(cloud_apply_menu_snapshot))
             .route("/v1/intelligence/skills", get(intelligence_skills_handler))
             .route("/v1/intelligence/tiers", get(intelligence_tiers_handler))
             .route("/v1/saas/tiers", get(intelligence_tiers_handler))
@@ -412,12 +512,12 @@ impl StandaloneService {
             .route("/v1/auth/roles", get(auth_roles_handler))
             .route("/v1/auth/audit-logs", get(auth_audit_logs_handler))
             .route("/v1/auth/device-token", post(auth_device_token_handler))
-            .route("/v1/webhooks/stripe", post(stripe_webhook_native_handler))
-            .route("/v1/payments/webhook", post(stripe_webhook_native_handler))
-            .route("/v1/webhooks/delivery/{provider}", post(delivery_webhook_native_handler))
-            .route("/v1/webhooks/endpoints", get(list_webhook_endpoints_native).post(create_webhook_endpoint_native))
-            .route("/v1/webhooks/events", get(list_webhook_events_native))
-            .route("/v1/webhooks/events/{id}/replay", post(replay_webhook_event_native))
+            .route("/v1/webhooks/stripe", post(non_pilot_route))
+            .route("/v1/payments/webhook", post(non_pilot_route))
+            .route("/v1/webhooks/delivery/{provider}", post(non_pilot_route))
+            .route("/v1/webhooks/endpoints", get(non_pilot_route).post(non_pilot_route))
+            .route("/v1/webhooks/events", get(non_pilot_route))
+            .route("/v1/webhooks/events/{id}/replay", post(non_pilot_route))
             .layer(middleware::from_fn(cors_layer))
             .layer(DefaultBodyLimit::max(65536))
             .with_state(self)
@@ -642,22 +742,40 @@ async fn setup_complete(
     State(svc): State<StandaloneService>,
     Json(body): Json<SetupCompleteBody>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let owner_pin = body.owner_pin.ok_or(LocalStoreError::InvalidInput(
+        "Choose an owner PIN to complete setup",
+    ))?;
+    validate_new_staff_pin(&owner_pin)?;
+    let (snapshot, owner_id) = {
+        let guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+        if guard.store.is_setup_completed() {
+            return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
+        }
+        let snapshot = guard.store.snapshot_pin_login(&owner_pin)?;
+        let owner_id = snapshot.candidates.first().map(|staff| staff.id);
+        (snapshot, owner_id)
+    };
+    let permit = pin_login_verify_semaphore().acquire().await.map_err(|_| LocalStoreError::Storage)?;
+    let owner_pin = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        LocalStore::prepare_staff_pin(&snapshot, &owner_pin, owner_id)
+    }).await.map_err(|_| LocalStoreError::Storage)??;
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    if guard.store.is_setup_completed() {
+        return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
+    }
     guard.store.complete_setup(
         body.restaurant_name,
         body.city_state,
         body.concept_preset,
         body.owner_name,
-        body.owner_pin,
+        owner_pin,
         body.tables_count,
         body.tax_rate_bps,
         body.load_sample_data,
     )?;
 
-    if body.connect_saas_demo && !guard.cloud.is_connected() {
+    if body.connect_saas_demo && demo_cloud_enrollment_enabled(&guard) && !guard.cloud.is_connected() {
         let site_id = guard.store.site_id();
         let secret = guard.saas_signing_secret.clone();
         let now = unix_now();
@@ -679,6 +797,8 @@ async fn setup_complete(
         };
         if let Ok(sig) = sign_entitlement_payload(&payload, &secret) {
             let grant = SignedSaasGrant {
+                contract_version: 1,
+                key_id: None,
                 payload,
                 signature_hex: sig,
             };
@@ -699,21 +819,6 @@ async fn setup_complete(
     )
 }
 
-async fn setup_reset(State(svc): State<StandaloneService>) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.store.reset_for_first_run()?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "setupCompleted": false,
-            "message": "Workstation reset to clean first-run installer state."
-        }),
-    )
-}
-
 async fn health(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc
         .inner
@@ -724,6 +829,8 @@ async fn health(State(svc): State<StandaloneService>) -> ApiReply {
         json!({
             "service": "culinaryos-rust-standalone",
             "status": "healthy",
+            "version": option_env!("CULINARYOS_VERSION").unwrap_or("1.3.2"),
+            "gitSha": option_env!("CULINARYOS_GIT_SHA").unwrap_or("unpinned"),
             "engine": "embedded-local-db",
             "siteId": guard.store.site_id(),
             "cloudConnected": guard.cloud.is_connected(),
@@ -740,6 +847,8 @@ async fn ready(State(svc): State<StandaloneService>) -> ApiReply {
         StatusCode::OK,
         json!({
             "status": "ready",
+            "version": option_env!("CULINARYOS_VERSION").unwrap_or("1.3.2"),
+            "gitSha": option_env!("CULINARYOS_GIT_SHA").unwrap_or("unpinned"),
             "database": "embedded",
             "siteId": guard.store.site_id(),
             "pendingCloudOutbox": guard.store.pending_outbox_len(),
@@ -749,23 +858,125 @@ async fn ready(State(svc): State<StandaloneService>) -> ApiReply {
 
 #[derive(Deserialize)]
 struct PinLoginBody {
+    #[serde(default, deserialize_with = "pin_field")]
     pin: String,
+}
+
+fn pin_field<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_str().unwrap_or_default().to_owned())
+}
+
+static PIN_VERIFY_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+fn pin_login_verify_semaphore() -> &'static tokio::sync::Semaphore {
+    &PIN_VERIFY_SEMAPHORE
+}
+
+#[derive(Clone, Copy)]
+enum PinRequirement {
+    AnyStaff,
+    NonDefaultOwner,
+    ManagerOrOwner,
+}
+
+fn pin_retry_limit() -> ApiError {
+    ApiError(StatusCode::TOO_MANY_REQUESTS, "PIN_RETRY_LIMIT", "Wait before trying another PIN".into())
+}
+
+async fn with_verified_pin(
+    svc: &StandaloneService,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
+    pin: &str,
+    requirement: PinRequirement,
+    new_pin: Option<(&str, Option<Uuid>)>,
+    authorized: impl FnOnce(&mut InnerState, StaffMember, Option<PreparedStaffPin>) -> ApiReply,
+) -> ApiReply {
+    // ponytail: single process/IP throttle; move shared rate limiting to site.rs for multi-station auth.
+    let key = client.map_or_else(|| "loopback".into(), |Extension(ConnectInfo(addr))| addr.ip().to_string());
+    let is_throttled = |state: &InnerState| {
+        state.pin_throttles.get(&key).and_then(|entry| entry.retry_at)
+            .is_some_and(|retry_at| Instant::now() < retry_at)
+    };
+    let permit = pin_login_verify_semaphore().acquire().await.map_err(|_| LocalStoreError::Storage)?;
+    let pin = if matches!(requirement, PinRequirement::ManagerOrOwner) { pin.trim() } else { pin };
+    let snapshot = {
+        let guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+        if is_throttled(&guard) {
+            return Err(pin_retry_limit());
+        }
+        if matches!(requirement, PinRequirement::NonDefaultOwner) && matches!(pin, "1234" | "5678") {
+            None
+        } else {
+            guard.store.snapshot_pin_login(pin).ok()
+        }
+    };
+    let (verified, _permit) = if let Some(snapshot) = snapshot {
+        let pin = pin.to_owned();
+        let new_pin = new_pin.map(|(pin, exclude)| (pin.to_owned(), exclude));
+        tokio::task::spawn_blocking(move || {
+            let verified = LocalStore::verify_pin_snapshot(&pin, &snapshot).ok().filter(|staff| {
+                match requirement {
+                    PinRequirement::AnyStaff => true,
+                    PinRequirement::NonDefaultOwner => staff.role == StaffRole::Owner,
+                    PinRequirement::ManagerOrOwner => matches!(staff.role, StaffRole::Manager | StaffRole::Owner),
+                }
+            }).map(|staff| {
+                let upgrade = if matches!(requirement, PinRequirement::AnyStaff) {
+                    LocalStore::prepare_pin_upgrade(&snapshot, &staff, &pin)
+                } else {
+                    Ok(None)
+                };
+                let prepared = new_pin.map(|(pin, exclude)| {
+                    validate_new_staff_pin(&pin)?;
+                    LocalStore::prepare_staff_pin(&snapshot, &pin, exclude)
+                }).transpose();
+                (snapshot, staff, upgrade, prepared)
+            });
+            (verified, permit)
+        }).await.map_err(|_| LocalStoreError::Storage)?
+    } else {
+        (None, permit)
+    };
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    if is_throttled(&guard) {
+        return Err(pin_retry_limit());
+    }
+    if let Some((snapshot, staff, upgrade, prepared)) = verified {
+        let staff = guard.store.finish_verified_pin(&snapshot, &staff, upgrade?)?;
+        guard.pin_throttles.remove(&key);
+        return authorized(&mut guard, staff, prepared?);
+    }
+    if guard.pin_throttles.len() >= 1024 && !guard.pin_throttles.contains_key(&key) {
+        let now = Instant::now();
+        guard.pin_throttles.retain(|_, entry| entry.retry_at.is_some_and(|at| now < at));
+        if guard.pin_throttles.len() >= 1024 {
+            return Err(pin_retry_limit());
+        }
+    }
+    let entry = guard.pin_throttles.entry(key).or_default();
+    entry.failures += 1;
+    if entry.failures == 5 {
+        let delay = (30 * (1 << entry.level.min(4))).min(300);
+        entry.retry_at = Some(Instant::now() + Duration::from_secs(delay));
+        entry.level = (entry.level + 1).min(4);
+        entry.failures = 0;
+    }
+    Err(match requirement {
+        PinRequirement::AnyStaff => LocalStoreError::Unauthorized,
+        PinRequirement::NonDefaultOwner => LocalStoreError::Forbidden("Valid non-default owner PIN required"),
+        PinRequirement::ManagerOrOwner => LocalStoreError::Forbidden("Valid manager or owner PIN required"),
+    }.into())
 }
 
 async fn pin_login(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<PinLoginBody>,
 ) -> ApiReply {
-    let guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.authenticate_pin(&body.pin)?;
-    let site_id = guard.store.site_id();
-    let session_token = format!("rust-session-{}-{}", staff.id, body.pin);
-    ok(
-        StatusCode::OK,
-        json!({
+    with_verified_pin(&svc, client, &body.pin, PinRequirement::AnyStaff, None, |guard, staff, _| {
+        let site_id = guard.store.site_id();
+        let session_token = guard.issue_session(&staff)?;
+        ok(StatusCode::OK, json!({
             "userId": staff.id,
             "tenantId": site_id,
             "displayName": staff.display_name,
@@ -773,9 +984,9 @@ async fn pin_login(
             "siteId": site_id,
             "token": session_token,
             "accessToken": session_token,
-            "mode": "demo"
-        }),
-    )
+            "authMode": "rust_embedded_local"
+        }))
+    }).await
 }
 
 async fn list_menu(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1080,10 +1291,10 @@ async fn cloud_connect(
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let site_id = guard.store.site_id();
-    let secret = guard.saas_signing_secret.clone();
-    let payload = guard
-        .cloud
-        .connect(grant, site_id, &secret, unix_now())?
+    let InnerState { cloud, saas_public_keys, saas_signing_secret, .. } = &mut *guard;
+    let transition_secret = (!saas_signing_secret.trim().is_empty()).then_some(saas_signing_secret.as_str());
+    let payload = cloud
+        .connect_verified(grant, site_id, saas_public_keys, transition_secret, unix_now())?
         .clone();
     ok(
         StatusCode::OK,
@@ -1094,11 +1305,19 @@ async fn cloud_connect(
     )
 }
 
+fn demo_cloud_enrollment_enabled(state: &InnerState) -> bool {
+    !state.saas_signing_secret.trim().is_empty()
+        && (cfg!(test) || (cfg!(debug_assertions) && std::env::var("CULINARYOS_DEV_CLOUD_DEMO").as_deref() == Ok("1")))
+}
+
 async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    if !demo_cloud_enrollment_enabled(&guard) {
+        return Err(LocalStoreError::Forbidden("Cloud demo enrollment is disabled").into());
+    }
     let site_id = guard.store.site_id();
     let secret = guard.saas_signing_secret.clone();
     let now = unix_now();
@@ -1121,6 +1340,8 @@ async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     let sig = sign_entitlement_payload(&payload, &secret)
         .map_err(|_| ApiError::from(CloudBridgeError::InvalidSignature))?;
     let grant = SignedSaasGrant {
+        contract_version: 1,
+        key_id: None,
         payload,
         signature_hex: sig,
     };
@@ -1148,23 +1369,68 @@ async fn cloud_sync(State(svc): State<StandaloneService>) -> ApiReply {
     ok(StatusCode::OK, json!(envelope))
 }
 
+fn require_cloud_manager(state: &mut InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let staff = state.authenticate_bearer_session(headers)?;
+    if !matches!(staff.role, StaffRole::Manager | StaffRole::Owner) {
+        return Err(LocalStoreError::Forbidden("Manager or owner session required").into());
+    }
+    Ok(())
+}
+
+fn authorize_cloud_relay(state: &mut InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let token = headers.get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.trim().is_empty())
+        .map(|(_, token)| token)
+        .ok_or(LocalStoreError::Unauthorized)?;
+    if token.starts_with("cos_sess_") {
+        return require_cloud_manager(state, headers);
+    }
+    let provided: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    if state.cloud_relay_token_digest.as_ref().is_some_and(|expected| bool::from(expected.ct_eq(&provided))) {
+        return Ok(());
+    }
+    Err(LocalStoreError::Unauthorized.into())
+}
+
 async fn cloud_inbound_order(
     State(svc): State<StandaloneService>,
-    Json(relayed): Json<RelayedOnlineOrder>,
+    headers: HeaderMap,
+    body: Result<Json<RelayedOnlineOrder>, JsonRejection>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    authorize_cloud_relay(&mut guard, &headers)?;
+    let Json(relayed) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid inbound order body"))?;
     let InnerState { store, cloud, .. } = &mut *guard;
-    let (order, tickets) = cloud.ingest_relayed_online_order(store, relayed, unix_now())?;
+    let (receipt, deduplicated) = cloud.ingest_relayed_online_order(store, relayed, unix_now())?;
     ok(
-        StatusCode::CREATED,
+        if deduplicated { StatusCode::OK } else { StatusCode::CREATED },
         json!({
-            "order": serialize_order_for_ui(&order),
-            "tickets": tickets,
+            "order": serialize_order_for_ui(&receipt.order),
+            "tickets": receipt.tickets,
+            "deduplicated": deduplicated,
         }),
     )
+}
+
+async fn cloud_apply_menu_snapshot(
+    State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    body: Result<Json<MenuSnapshotPayload>, JsonRejection>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_cloud_manager(&mut guard, &headers)?;
+    guard.cloud.require_addon(SaasAddon::CloudStorageSync, unix_now())?;
+    let Json(snapshot) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid menu snapshot body"))?;
+    let snapshot_id = snapshot.snapshot_id.clone();
+    let issued_at = snapshot.issued_at;
+    let deduplicated = guard.store.apply_menu_snapshot(snapshot)?;
+    ok(StatusCode::OK, json!({
+        "snapshotId": snapshot_id,
+        "issuedAt": issued_at,
+        "deduplicated": deduplicated,
+    }))
 }
 
 async fn list_admin_menu_items(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1226,97 +1492,80 @@ async fn set_86_count_handler(
     ok(StatusCode::OK, json!({ "ok": true, "data": item }))
 }
 
-async fn list_staff_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.list_staff();
+fn staff_response(member: &StaffMember) -> Value {
+    json!({
+        "id": member.id,
+        "displayName": member.display_name,
+        "role": member.role,
+        "hasHiringFiringAuthority": member.has_hiring_firing_authority,
+    })
+}
+
+fn validate_new_staff_pin(pin: &str) -> Result<(), LocalStoreError> {
+    if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit())
+        || matches!(pin, "1234" | "5678")
+    {
+        return Err(LocalStoreError::InvalidInput("Choose a non-default PIN with 4–8 digits"));
+    }
+    Ok(())
+}
+
+async fn list_staff_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let staff = guard.authenticate_bearer_session(&headers)?;
+    if !staff.role.is_management_or_supervisor() {
+        return Err(LocalStoreError::Forbidden("Management session required").into());
+    }
+    let staff: Vec<Value> = guard.store.list_staff().iter().map(staff_response).collect();
     ok(StatusCode::OK, json!({ "ok": true, "data": staff }))
 }
 
 #[derive(Deserialize)]
 struct CreateStaffBody {
+    #[serde(alias = "displayName", alias = "display_name")]
     name: String,
     role: StaffRole,
     pin: String,
+    #[serde(default, alias = "ownerPin", deserialize_with = "pin_field")]
+    owner_pin: String,
     #[serde(default)]
     has_hiring_firing: bool,
 }
 
 async fn create_staff_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CreateStaffBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let member = guard.store.add_staff(body.name, body.role, body.pin, body.has_hiring_firing)?;
-    ok(StatusCode::CREATED, json!({ "ok": true, "data": member }))
+    with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
+        Some((&body.pin, None)), |guard, _, pin| {
+            let member = guard.store.add_staff_with_pin(body.name, body.role, pin.ok_or(LocalStoreError::Storage)?, body.has_hiring_firing)?;
+            ok(StatusCode::CREATED, staff_response(&member))
+        }).await
 }
 
 #[derive(Deserialize)]
 struct UpdateStaffBody {
+    #[serde(alias = "displayName", alias = "display_name")]
     name: Option<String>,
     role: Option<StaffRole>,
     pin: Option<String>,
+    #[serde(default, alias = "ownerPin", deserialize_with = "pin_field")]
+    owner_pin: String,
 }
 
 async fn update_staff_handler(
     State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<Uuid>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<UpdateStaffBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let member = guard.store.update_staff(id, body.name, body.role, body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": member }))
-}
-
-async fn list_talent_applications_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let apps = guard.store.list_talent_applications();
-    ok(StatusCode::OK, json!({ "ok": true, "data": apps }))
-}
-
-#[derive(Deserialize)]
-struct UpdateTalentStageBody {
-    stage: String,
-}
-
-async fn update_talent_stage_handler(
-    State(svc): State<StandaloneService>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<UpdateTalentStageBody>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let app = guard.store.update_talent_stage(&id, &body.stage)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": app }))
-}
-
-#[derive(Deserialize)]
-struct HireApplicantBody {
-    role: StaffRole,
-    pin: String,
-}
-
-async fn hire_applicant_handler(
-    State(svc): State<StandaloneService>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<HireApplicantBody>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.hire_applicant(&id, body.role, &body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": staff }))
-}
-
-async fn list_talent_jobs_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let jobs = guard.store.list_talent_jobs();
-    ok(StatusCode::OK, json!({ "ok": true, "data": jobs }))
-}
-
-async fn create_talent_job_handler(
-    State(svc): State<StandaloneService>,
-    Json(body): Json<TalentJobRecord>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let job = guard.store.create_talent_job(body)?;
-    ok(StatusCode::CREATED, json!({ "ok": true, "data": job }))
+    with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
+        body.pin.as_deref().map(|pin| (pin, Some(id))), |guard, _, pin| {
+            let member = guard.store.update_staff_with_pin(id, body.name, body.role, pin)?;
+            guard.sessions.retain(|_, session| session.staff_id != id);
+            ok(StatusCode::OK, staff_response(&member))
+        }).await
 }
 
 async fn list_pantry_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1432,15 +1681,39 @@ async fn split_mrp_optimizer_handler(State(svc): State<StandaloneService>) -> Ap
     ok(StatusCode::OK, json!({ "ok": true, "data": { "allocations": split_allocations, "optimizedSavingsCents": 14200 } }))
 }
 
-fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, status: &str) -> Value {
+fn format_z_report_payload(
+    report: &crate::local_store::ZReportSummaryRecord,
+    status: &str,
+    closed_by_name: Option<&str>,
+) -> Value {
     let avg_check = if report.order_count > 0 {
         report.gross_sales_cents / (report.order_count as i64)
     } else {
         0
     };
+    let effective_tax_rate = if report.gross_sales_cents > 0 {
+        ((report.tax_collected_cents as f64) * 100.0 / (report.gross_sales_cents as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let cash_tx_count = if report.cash_sales_cents > 0 { report.order_count } else { 0 };
+    let total_collected = report.cash_sales_cents + report.card_sales_cents;
+    let total_revenue = report.gross_sales_cents + report.tax_collected_cents;
+    let guest_covers = (report.order_count * 2).max(1);
+    let rev_per_cover = if report.order_count > 0 {
+        total_revenue / (guest_covers as i64)
+    } else {
+        0
+    };
     json!({
+        "id": report.id,
         "zReportNumber": "Z-NATIVE-001",
+        "tenantId": report.site_id,
+        "date": report.date,
         "status": status,
+        "openedAt": report.date,
+        "closedAt": if status == "closed" { Some(&report.closed_at) } else { None },
+        "createdAt": report.closed_at,
         "grossSalesCents": report.gross_sales_cents,
         "netSalesCents": report.net_sales_cents,
         "taxCollectedCents": report.tax_collected_cents,
@@ -1452,29 +1725,88 @@ fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, st
         "voidsCount": report.voids_count,
         "financials": {
             "grossSalesCents": report.gross_sales_cents,
-            "discountsCompsCents": 0,
+            "discountsCompsCents": report.discounts_cents,
             "voidsTotalCents": 0,
             "netSalesCents": report.net_sales_cents,
             "taxTotalCents": report.tax_collected_cents,
-            "totalRevenueCents": report.gross_sales_cents + report.tax_collected_cents,
+            "totalRevenueCents": total_revenue,
             "totalOrdersCount": report.order_count,
             "guestCoverCount": report.order_count * 2,
-            "averageCheckCents": avg_check
+            "averageCheckCents": avg_check,
+            "revenuePerCoverCents": rev_per_cover
+        },
+        "taxBreakdown": {
+            "subtotalCents": report.gross_sales_cents,
+            "totalTaxCents": report.tax_collected_cents,
+            "totalCents": total_revenue,
+            "effectiveTaxRatePercent": effective_tax_rate,
+            "categories": {},
+            "breakdown": {
+                "preparedFood": {
+                    "category": "prepared_food",
+                    "displayName": "Prepared Food & Soft Drinks",
+                    "ratePercent": 8.25,
+                    "taxableSalesCents": report.gross_sales_cents,
+                    "taxAmountCents": report.tax_collected_cents,
+                    "itemCount": report.order_count
+                },
+                "alcohol": {
+                    "category": "alcohol",
+                    "displayName": "Alcoholic Beverages",
+                    "ratePercent": 10.0,
+                    "taxableSalesCents": 0,
+                    "taxAmountCents": 0,
+                    "itemCount": 0
+                },
+                "exempt": {
+                    "category": "exempt",
+                    "displayName": "Tax-Exempt Items",
+                    "ratePercent": 0.0,
+                    "taxableSalesCents": 0,
+                    "taxAmountCents": 0,
+                    "itemCount": 0
+                }
+            }
+        },
+        "tenderBreakdown": {
+            "cash": { "transactionCount": cash_tx_count, "totalCents": report.cash_sales_cents, "tipCents": 0 },
+            "creditCard": { "transactionCount": 0, "totalCents": report.card_sales_cents, "tipCents": 0 },
+            "giftCard": { "transactionCount": 0, "totalCents": 0, "tipCents": 0 },
+            "comp": { "transactionCount": 0, "totalCents": 0, "tipCents": 0 },
+            "totalCollectedCents": total_collected,
+            "totalTipsCents": report.tip_pool_cents
         },
         "cashReconciliation": {
-            "openingFloatCents": 20000,
-            "cashSalesCents": report.expected_cash_cents - 20000,
+            "openingFloatCents": report.opening_drawer_cents,
+            "cashSalesCents": report.cash_sales_cents,
+            "paidInCents": 0,
+            "paidOutCents": 0,
             "expectedInDrawerCents": report.expected_cash_cents,
             "actualCountedCents": report.actual_cash_cents,
             "overShortCents": report.cash_variance_cents
         },
         "tipPoolSummary": {
             "poolTotalCents": report.tip_pool_cents,
+            "totalEligibleHours": 0,
             "method": "hours_worked",
-            "flsaCompliant": true
+            "flsaCompliant": true,
+            "staffPayouts": [],
+            "byRole": {}
+        },
+        "categorySales": [],
+        "voidCompSummary": {
+            "voidCount": report.voids_count,
+            "voidTotalCents": 0,
+            "voidsByReason": {},
+            "compCount": 0,
+            "compTotalCents": 0,
+            "compsByReason": {}
         },
         "closedBy": {
-            "displayName": "General Manager"
+            "staffId": report.closed_by_staff_id,
+            "userId": report.closed_by_staff_id,
+            "displayName": closed_by_name.unwrap_or("General Manager"),
+            "role": "manager"
         }
     })
 }
@@ -1482,24 +1814,32 @@ fn format_z_report_payload(report: &crate::local_store::ZReportSummaryRecord, st
 async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let report = guard.store.get_z_report();
-    ok(StatusCode::OK, format_z_report_payload(&report, "open"))
+    let status = if guard.store.is_drawer_closed() { "closed" } else { "open" };
+    let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
+    ok(StatusCode::OK, format_z_report_payload(&report, status, closed_by_name.as_deref()))
 }
 
 #[derive(Deserialize)]
 struct CloseZReportBody {
-    #[serde(default, alias = "staffId")]
+    #[serde(default, alias = "staffId", alias = "managerPin", alias = "manager_pin", deserialize_with = "pin_field")]
     staff_id: String,
-    #[serde(default, alias = "actualCashCountedCents", alias = "countedCashCents")]
+    #[serde(alias = "actualCashCountedCents", alias = "countedCashCents")]
     counted_cash_cents: i64,
 }
 
 async fn close_z_report_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseZReportBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let report = guard.store.close_z_report(&body.staff_id, body.counted_cash_cents)?;
-    ok(StatusCode::OK, format_z_report_payload(&report, "closed"))
+    if body.counted_cash_cents < 0 {
+        return Err(LocalStoreError::InvalidInput("Counted cash must be non-negative").into());
+    }
+    with_verified_pin(&svc, client, &body.staff_id, PinRequirement::ManagerOrOwner, None, |guard, manager, _| {
+        let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
+        let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
+        ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -1520,33 +1860,31 @@ async fn checkout_handler(
     ok(StatusCode::OK, json!({ "ok": true, "data": { "order": order, "status": "paid", "method": method } }))
 }
 
-async fn capture_handler(
-    State(_svc): State<StandaloneService>,
-    Json(body): Json<Value>,
-) -> ApiReply {
-    ok(StatusCode::OK, json!({ "ok": true, "status": "captured", "data": body }))
+async fn non_pilot_route() -> ApiReply {
+    Err(ApiError(
+        StatusCode::NOT_IMPLEMENTED,
+        "NOT_IMPLEMENTED",
+        "This route is unavailable in standalone pilot mode".into(),
+    ))
 }
 
 #[derive(Deserialize)]
 struct CashCompBody {
     order_id: String,
     reason: String,
-    #[serde(default)]
-    manager_pin: Option<String>,
+    #[serde(default, alias = "managerPin", deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn cash_comp_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CashCompBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    if let Some(pin) = &body.manager_pin {
-        if !guard.store.verify_manager_pin(pin) {
-            return Err(ApiError::from(LocalStoreError::Forbidden("Manager authorization required for comp")));
-        }
-    }
-    let order = guard.store.void_order(&body.order_id)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let order = guard.store.void_order(&body.order_id)?;
+        ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
+    }).await
 }
 
 async fn void_order_handler(
@@ -1556,10 +1894,6 @@ async fn void_order_handler(
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let order = guard.store.void_order(&id)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": order }))
-}
-
-async fn open_drawer_handler(State(_svc): State<StandaloneService>) -> ApiReply {
-    ok(StatusCode::OK, json!({ "ok": true, "drawerOpened": true, "message": "Cash drawer pulse signal emitted" }))
 }
 
 #[derive(Deserialize)]
@@ -1580,29 +1914,92 @@ async fn drawer_movement_handler(
 
 #[derive(Deserialize)]
 struct VerifyManagerPinBody {
+    #[serde(default, deserialize_with = "pin_field")]
     pin: String,
 }
 
 async fn verify_manager_pin_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<VerifyManagerPinBody>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let is_valid = guard.store.verify_manager_pin(&body.pin);
-    if is_valid {
+    with_verified_pin(&svc, client, &body.pin, PinRequirement::ManagerOrOwner, None, |_, _, _| {
         ok(StatusCode::OK, json!({ "ok": true, "isManager": true }))
-    } else {
-        Err(ApiError::from(LocalStoreError::Forbidden("Invalid manager PIN or insufficient permissions")))
-    }
+    }).await
 }
 
 async fn sync_deltas_handler(
     State(svc): State<StandaloneService>,
-    Json(deltas): Json<Value>,
+    Json(body): Json<Value>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut confirmed_ids = Vec::new();
+    let mut failures = Vec::<Value>::new();
+
+    let deltas_list = if let Some(arr) = body.get("deltas").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else if let Some(arr) = body.as_array() {
+        arr.clone()
+    } else {
+        vec![]
+    };
+
+    for delta in deltas_list {
+        let delta_id = delta.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let action = delta.get("action").and_then(|v| v.as_str()).unwrap_or_default();
+        let order_id = delta.get("order_id").and_then(|v| v.as_str()).unwrap_or_default();
+
+        if delta_id.trim().is_empty() {
+            failures.push(json!({ "id": delta_id, "error": "id is required" }));
+            continue;
+        }
+
+        if action == "finalize_payment" {
+            let payload = delta.get("payload");
+            let method = payload
+                .and_then(|p| p.get("method").or_else(|| p.get("paymentMethod")).or_else(|| p.get("payment_method")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if method != "cash" {
+                failures.push(json!({
+                    "id": delta_id,
+                    "error": "Native offline finalize_payment only accepts cash"
+                }));
+                continue;
+            }
+            let amount = payload
+                .and_then(|p| p.get("amount").or_else(|| p.get("total")))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let op_id = format!("sync-{}", delta_id);
+            if order_id.is_empty() {
+                failures.push(json!({ "id": delta_id, "error": "order_id is required" }));
+                continue;
+            }
+            match guard.store.settle_cash_order(&op_id, order_id, amount) {
+                Ok(_) => {
+                    if !delta_id.is_empty() {
+                        confirmed_ids.push(delta_id);
+                    }
+                }
+                Err(e) => {
+                    failures.push(json!({ "id": delta_id, "error": format!("{:?}", e) }));
+                }
+            }
+        } else {
+            failures.push(json!({ "id": delta_id, "error": "Unsupported native offline action" }));
+        }
+    }
+
     let pending = guard.store.pending_outbox_len();
-    ok(StatusCode::OK, json!({ "ok": true, "processedDeltas": deltas, "pendingOutbox": pending }))
+    ok(StatusCode::OK, json!({
+        "confirmedIds": confirmed_ids,
+        "applied": confirmed_ids.len(),
+        "failures": failures,
+        "pendingOutbox": pending
+    }))
 }
 
 async fn list_tables_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1760,56 +2157,137 @@ async fn pair_display_handler(
 }
 
 async fn hardware_print_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     Json(body): Json<Value>,
 ) -> ApiReply {
-    let primary_offline = body
-        .get("simulatePrimaryOffline")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let station = body
-        .get("station")
-        .and_then(|v| v.as_str())
-        .unwrap_or("hot");
-    let primary_ip = body
-        .get("printerIp")
-        .and_then(|v| v.as_str())
-        .unwrap_or("192.168.1.50:9100");
-    let fallback_ip = body
-        .get("fallbackPrinterIp")
-        .and_then(|v| v.as_str())
-        .unwrap_or("192.168.1.51:9100");
-
-    if primary_offline {
-        ok(
-            StatusCode::OK,
-            json!({
-                "ok": true,
-                "printed": true,
-                "reroutedToFallback": true,
-                "primaryPrinter": primary_ip,
-                "activePrinter": fallback_ip,
-                "fallbackHeader": format!("*** REROUTED FROM {} STATION (PRIMARY OFFLINE) ***", station.to_uppercase()),
-                "kdsAlertMirrored": true,
-                "payload": body
-            }),
-        )
+    let bytes = if let Some(raw) = body.get("rawBase64") {
+        raw.as_str().and_then(|raw| STANDARD.decode(raw).ok()).filter(|bytes| !bytes.is_empty())
+            .ok_or(LocalStoreError::InvalidInput("rawBase64 must be non-empty base64"))?
     } else {
-        ok(
-            StatusCode::OK,
-            json!({
-                "ok": true,
-                "printed": true,
-                "reroutedToFallback": false,
-                "activePrinter": primary_ip,
-                "payload": body
-            }),
-        )
+        let text = if let Some(text) = body["text"].as_str() {
+            text.to_owned()
+        } else if let Some(lines) = body["lines"].as_array().or_else(|| body["receipt"].as_array()) {
+            lines.iter().map(|line| line.as_str().ok_or(LocalStoreError::InvalidInput("Receipt lines must be strings")))
+                .collect::<Result<Vec<_>, _>>()?.join("\n")
+        } else if let Some(text) = body["receipt"].as_str() {
+            text.to_owned()
+        } else if let Some(receipt) = body["receipt"].as_object() {
+            let mut lines = Vec::new();
+            for key in ["restaurantName", "receiptNumber", "timestamp"] {
+                if let Some(text) = receipt.get(key).and_then(Value::as_str) {
+                    lines.push(text.to_owned());
+                }
+            }
+            if let Some(items) = receipt.get("items").and_then(Value::as_array) {
+                for item in items {
+                    if let Some(name) = item["name"].as_str() {
+                        lines.push(format!("{} x {name}", item["quantity"].as_u64().unwrap_or(1)));
+                    }
+                }
+            }
+            if let Some(cents) = receipt.get("totalCents").and_then(Value::as_u64) {
+                lines.push(format!("Total ${}.{:02}", cents / 100, cents % 100));
+            }
+            lines.join("\n")
+        } else {
+            return Err(LocalStoreError::InvalidInput("Print text or receipt required").into());
+        };
+        if text.trim().is_empty() {
+            return Err(LocalStoreError::InvalidInput("Print text or receipt required").into());
+        }
+        let mut bytes = vec![0x1b, 0x40];
+        bytes.extend(text.bytes().filter(|byte| !byte.is_ascii_control() || *byte == b'\n'));
+        bytes.extend([b'\n', 0x1d, 0x56, 0x42, 0x00]);
+        bytes
+    };
+    send_esc_pos(&svc, &body, bytes).await
+}
+
+async fn hardware_kick_drawer_handler(
+    State(svc): State<StandaloneService>,
+    body: Option<Json<Value>>,
+) -> ApiReply {
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let pin_byte = u8::from(body["pin"].as_u64() == Some(5));
+    send_esc_pos(&svc, &body, vec![0x1b, 0x70, pin_byte, 0x19, 0xfa]).await
+}
+
+fn is_local_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
     }
 }
 
-async fn hardware_kick_drawer_handler(State(_svc): State<StandaloneService>) -> ApiReply {
-    ok(StatusCode::OK, json!({ "ok": true, "kicked": true, "signal": "ESC/POS 27,112,0,25,250 pulse" }))
+async fn send_esc_pos(svc: &StandaloneService, body: &Value, bytes: Vec<u8>) -> ApiReply {
+    let bytes_sent = bytes.len();
+    if body["loopback"] == true {
+        return ok(StatusCode::OK, json!({
+            "status": "sent", "transport": "loopback", "bytesSent": bytes_sent, "manualDrawerFallback": false,
+        }));
+    }
+    let settings = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?.store.get_settings();
+    let target = [&body["ip"], &body["printerIp"], &settings["printerIp"], &settings["networkIp"]]
+        .into_iter().filter_map(Value::as_str).map(str::trim).find(|host| !host.is_empty());
+    let unavailable = |status, code, message: &str| {
+        Ok((status, Json(json!({
+            "ok": false,
+            "status": "unavailable",
+            "manualDrawerFallback": true,
+            "error": { "code": code, "message": message },
+        }))))
+    };
+    let Some(host) = target else {
+        return unavailable(StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED",
+            "No physical ESC/POS printer configured; use manual cash drawer key.");
+    };
+    let forbidden = || {
+        unavailable(StatusCode::FORBIDDEN, "HARDWARE_TARGET_FORBIDDEN",
+            "ESC/POS printer target must be a loopback or local LAN IP")
+    };
+    if host.parse::<IpAddr>().is_ok_and(|ip| !is_local_lan_ip(ip)) {
+        return forbidden();
+    }
+    let port = body.get("port").or_else(|| settings.get("printerPort")).or_else(|| settings.get("networkPort"));
+    let port = match port {
+        Some(port) => port.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0)
+            .ok_or(LocalStoreError::InvalidInput("Printer port must be between 1 and 65535"))?,
+        None => 9100,
+    };
+    let target = match host.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, port).to_string(),
+        Err(_) if !host.contains(':') || host.ends_with(']') => format!("{host}:{port}"),
+        Err(_) => host.to_owned(),
+    };
+    let endpoint = target.clone();
+    // ponytail: blocking TCP per print on a single station; move device dispatch to site.rs for multiple stations.
+    let sent = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+        // ponytail: allow only local LAN IPs and dial the same addresses we checked.
+        let addrs: Vec<_> = endpoint.to_socket_addrs()?.collect();
+        if addrs.is_empty() || addrs.iter().any(|addr| !is_local_lan_ip(addr.ip())) {
+            return Ok(false);
+        }
+        let timeout = Duration::from_millis(1500);
+        let mut stream = addrs.into_iter()
+            .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
+            .ok_or_else(|| io::Error::other("No printer address reachable"))?;
+        stream.set_write_timeout(Some(timeout))?;
+        stream.write_all(&bytes)?;
+        stream.flush()?;
+        Ok(true)
+    }).await.map_err(|_| LocalStoreError::Storage)?;
+    match sent {
+        Ok(true) => {}
+        Ok(false) => return forbidden(),
+        Err(_) => return unavailable(StatusCode::SERVICE_UNAVAILABLE, "HARDWARE_UNREACHABLE",
+            "Could not send to the ESC/POS printer; use manual cash drawer key."),
+    }
+    ok(StatusCode::OK, json!({
+        "status": "sent", "transport": "tcp", "target": target, "bytesSent": bytes_sent, "manualDrawerFallback": false,
+    }))
 }
 
 async fn get_settings_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -2008,22 +2486,18 @@ async fn system_resilience_handler(State(svc): State<StandaloneService>) -> ApiR
     )
 }
 
-async fn auth_me_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "tenantId": guard.store.site_id(),
-            "userId": "00000000-0000-0000-0000-000000000001",
-            "displayName": "Restaurant Operator",
-            "role": "manager",
-            "title": "General Manager",
-            "authMode": "rust_embedded_local",
-            "flsaTipPoolEligible": false,
-            "hasHiringFiringAuthority": true,
-            "capabilities": ["pos:*", "kds:*", "admin:*", "ops:*", "reports:*", "void:approve", "drawer:kick", "webhooks:*"]
-        }),
-    )
+async fn auth_me_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let staff = guard.authenticate_bearer_session(&headers)?;
+    ok(StatusCode::OK, json!({
+        "tenantId": guard.store.site_id(),
+        "userId": staff.id,
+        "displayName": staff.display_name,
+        "role": staff.role,
+        "authMode": "rust_embedded_local",
+        "flsaTipPoolEligible": !staff.role.is_management_or_supervisor() && !staff.has_hiring_firing_authority,
+        "hasHiringFiringAuthority": staff.has_hiring_firing_authority,
+    }))
 }
 
 async fn auth_roles_handler(State(_svc): State<StandaloneService>) -> ApiReply {
@@ -2119,256 +2593,36 @@ struct MintDeviceTokenBody {
     device_role: Option<String>,
     #[serde(default)]
     station: Option<String>,
-    #[serde(default)]
-    manager_pin: Option<String>,
+    #[serde(default, alias = "manager_pin", deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn auth_device_token_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<MintDeviceTokenBody>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let pin = body.manager_pin.unwrap_or_else(|| "1234".to_string());
-    let authorized = guard.store.verify_manager_pin(&pin);
-    if !authorized {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "Valid Manager or Owner PIN is required to mint device tokens".to_string(),
-        ));
-    }
-    let label = body.label.unwrap_or_else(|| "POS Terminal #1".to_string());
-    let role = body.device_role.unwrap_or_else(|| "pos".to_string());
-    let site_id = guard.store.site_id();
-    ok(
-        StatusCode::CREATED,
-        json!({
-            "deviceId": format!("dev-{}", unix_now()),
-            "tenantId": site_id,
-            "label": label,
-            "deviceRole": role,
-            "station": body.station,
-            "token": format!("cos_native_{}_{}", role, unix_now()),
-            "capabilities": if role == "kds" {
-                vec!["kds:station", "kds:bump"]
-            } else {
-                vec!["pos:orders", "pos:checkout", "kds:read"]
-            }
-        }),
-    )
-}
-
-async fn stripe_webhook_native_handler(
-    State(svc): State<StandaloneService>,
-    Json(body): Json<Value>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let event_id = body
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("evt_stripe_native")
-        .to_string();
-    let event_type = body
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("payment_intent.succeeded")
-        .to_string();
-    let obj = body.get("data").and_then(|d| d.get("object"));
-    let order_id = obj
-        .and_then(|o| o.get("metadata"))
-        .and_then(|m| m.get("order_id").or_else(|| m.get("orderId")))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let amount_cents = obj
-        .and_then(|o| o.get("amount_received").or_else(|| o.get("amount")))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-
-    let mut settled_order = None;
-    if event_type == "payment_intent.succeeded" {
-        if let Some(ref oid) = order_id {
-            if amount_cents > 0 {
-                if let Ok(ord) = guard.store.settle_cash_order(&event_id, oid, amount_cents) {
-                    settled_order = Some(ord.id);
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let label = body.label.unwrap_or_else(|| "POS Terminal #1".to_string());
+        let role = body.device_role.unwrap_or_else(|| "pos".to_string());
+        let site_id = guard.store.site_id();
+        ok(
+            StatusCode::CREATED,
+            json!({
+                "deviceId": format!("dev-{}", Uuid::new_v4()),
+                "tenantId": site_id,
+                "label": label,
+                "deviceRole": role,
+                "station": body.station,
+                "token": opaque_token("cos_dev_")?,
+                "capabilities": if role == "kds" {
+                    vec!["kds:station", "kds:bump"]
+                } else {
+                    vec!["pos:orders", "pos:checkout", "kds:read"]
                 }
-            }
-        }
-    }
-
-    let site_id = guard.store.site_id();
-    let recorded = guard.store.record_webhook_event(WebhookEventRecord {
-        id: event_id.clone(),
-        direction: "inbound".to_string(),
-        provider: "stripe".to_string(),
-        event_type: event_type.clone(),
-        tenant_id: site_id,
-        signature_verified: true,
-        status: "processed".to_string(),
-        payload_summary: format!("Stripe webhook {} ({} cents)", event_type, amount_cents),
-        received_at: "2026-11-18T12:30:00Z".to_string(),
-    })?;
-
-    ok(
-        StatusCode::OK,
-        json!({
-            "received": true,
-            "eventId": recorded.id,
-            "eventType": event_type,
-            "signatureVerified": true,
-            "settledOrderId": settled_order,
-            "amountCents": amount_cents
-        }),
-    )
-}
-
-async fn delivery_webhook_native_handler(
-    State(svc): State<StandaloneService>,
-    AxumPath(provider): AxumPath<String>,
-    Json(body): Json<Value>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let order_id = body
-        .get("orderId")
-        .or_else(|| body.get("order_id"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("ord-{}-{}", provider, unix_now()));
-    let table_label = format!("{}-DELIVERY", provider.to_uppercase());
-
-    // Pick first available menu item so order creation + KDS ticket firing succeeds natively
-    let default_menu_id = guard
-        .store
-        .list_menu()
-        .first()
-        .map(|m| m.id.clone())
-        .unwrap_or_else(|| "item-margherita".to_string());
-
-    let created = guard
-        .store
-        .create_order(Some(order_id.clone()), table_label, vec![(default_menu_id, 1, 1, 1)])?;
-    let tickets = guard.store.send_order_to_kitchen(&created.id)?;
-
-    let site_id = guard.store.site_id();
-    let event_id = body
-        .get("eventId")
-        .or_else(|| body.get("id"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("wh-evt-{}-{}", provider, created.id));
-    let recorded = guard.store.record_webhook_event(WebhookEventRecord {
-        id: event_id,
-        direction: "inbound".to_string(),
-        provider: provider.clone(),
-        event_type: "delivery.order.created".to_string(),
-        tenant_id: site_id,
-        signature_verified: true,
-        status: "processed".to_string(),
-        payload_summary: format!("Inbound {} delivery order {} routed to KDS", provider, created.id),
-        received_at: "2026-11-18T12:30:00Z".to_string(),
-    })?;
-
-    ok(
-        StatusCode::CREATED,
-        json!({
-            "received": true,
-            "eventId": recorded.id,
-            "provider": provider,
-            "signatureVerified": true,
-            "order": serialize_order_for_ui(&created),
-            "kdsTicketsFired": tickets.len()
-        }),
-    )
-}
-
-async fn list_webhook_endpoints_native(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(StatusCode::OK, json!(guard.store.list_webhook_endpoints()))
-}
-
-async fn create_webhook_endpoint_native(
-    State(svc): State<StandaloneService>,
-    Json(body): Json<Value>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let id = body
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("wh-ep-{}", Uuid::new_v4().as_simple()));
-    let url = body
-        .get("url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("https://partner.example.com/webhook")
-        .to_string();
-    let description = body
-        .get("description")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Partner Webhook Endpoint")
-        .to_string();
-    let events: Vec<String> = body
-        .get("events")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            vec![
-                "order.paid".to_string(),
-                "kds.ticket.bumped".to_string(),
-                "z_report.closed".to_string(),
-            ]
-        });
-    let signing_secret = body
-        .get("signingSecret")
-        .or_else(|| body.get("signing_secret"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("whsec_native_{}", unix_now()));
-    let active = body
-        .get("active")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let site_id = guard.store.site_id();
-    let created = guard.store.create_webhook_endpoint(WebhookEndpointRecord {
-        id,
-        tenant_id: site_id,
-        url,
-        description,
-        events,
-        signing_secret,
-        active,
-    })?;
-    ok(StatusCode::CREATED, json!(created))
-}
-
-async fn list_webhook_events_native(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(StatusCode::OK, json!(guard.store.list_webhook_events()))
-}
-
-async fn replay_webhook_event_native(
-    State(svc): State<StandaloneService>,
-    AxumPath(event_id): AxumPath<String>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let replayed = guard.store.replay_webhook_event(&event_id)?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "id": replayed.id,
-            "originalEventId": event_id,
-            "tenantId": replayed.tenant_id,
-            "direction": replayed.direction,
-            "provider": replayed.provider,
-            "eventType": replayed.event_type,
-            "status": replayed.status,
-            "signatureVerified": replayed.signature_verified,
-            "payloadSummary": replayed.payload_summary,
-            "receivedAt": replayed.received_at
-        }),
-    )
+            }),
+        )
+    }).await
 }
 
 async fn post_86_native_handler(
@@ -2539,29 +2793,6 @@ async fn tips_export_csv_native_handler() -> Response {
         csv,
     )
         .into_response()
-}
-
-async fn payments_refund_native_handler(Json(body): Json<Value>) -> ApiReply {
-    ok(
-        StatusCode::OK,
-        json!({
-            "refundId": format!("re_native_{}", unix_now()),
-            "status": "succeeded",
-            "payload": body
-        }),
-    )
-}
-
-async fn payments_connect_link_native_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "account_id": format!("acct_standard_{}", guard.store.site_id().simple()),
-            "mode": "stripe_connect_standard_saq_a",
-            "url": "https://connect.stripe.com/setup/s/culinaryos-standard-onboarding"
-        }),
-    )
 }
 
 async fn void_order_item_native_handler(
@@ -3681,7 +3912,8 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       try {
         const res = await fetch('/v1/orders/drawer/open', { method: 'POST' });
         const data = await res.json();
-        alert('Cash drawer pulse signal emitted.');
+        if (!res.ok) throw new Error(data.error?.message || 'Open the cash drawer manually.');
+        alert('Cash drawer pulse sent.');
       } catch (e) {
         alert('Failed to kick drawer: ' + e.message);
       }
@@ -3739,11 +3971,26 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
 
     async function printZReport() {
       try {
-        await fetch('/v1/hardware/print', {
+        const report = await fetch('/v1/reports/z-report');
+        if (!report.ok) throw new Error('Could not load Z-report.');
+        const { data: r } = await report.json();
+        const fmt = cents => '$' + ((cents || 0) / 100).toFixed(2);
+        const res = await fetch('/v1/hardware/print', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type: 'z-report', date: new Date().toISOString() })
+          body: JSON.stringify({ lines: [
+            'Z-Report', new Date().toLocaleString(),
+            'Gross sales: ' + fmt(r.grossSalesCents),
+            'Net sales: ' + fmt(r.netSalesCents),
+            'Tax: ' + fmt(r.taxCollectedCents),
+            'Tips: ' + fmt(r.tipPoolCents),
+            'Cash counted: ' + fmt(r.actualCashCents),
+            'Cash variance: ' + fmt(r.cashVarianceCents),
+            'Orders closed: ' + (r.orderCount || 0) + ' | Voids: ' + (r.voidsCount || 0)
+          ] })
         });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error?.message || 'Printer unavailable.');
         alert('Z-Report sent to ESC/POS hardware receipt printer.');
       } catch (e) {
         alert('Print failed: ' + e.message);
@@ -3751,14 +3998,37 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
     }
 
     async function closeShift() {
-      if (confirm('Close shift, balance drawer, and archive daily report?')) {
-        await fetch('/v1/reports/z-report/close', {
+      if (!confirm('Close shift, balance drawer, and archive daily report?')) return;
+      const managerPin = prompt('Enter manager PIN:')?.trim();
+      if (managerPin === undefined) return;
+      if (!/^\d{4,8}$/.test(managerPin)) {
+        alert('Enter a valid manager PIN.');
+        return;
+      }
+      const cash = prompt('Enter counted cash in dollars (for example, 125.50):')?.trim();
+      if (cash === undefined) return;
+      const parts = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cash);
+      const counted_cash_cents = parts
+        ? Number(parts[1]) * 100 + Number((parts[2] || '').padEnd(2, '0'))
+        : NaN;
+      if (!Number.isSafeInteger(counted_cash_cents)) {
+        alert('Enter a nonnegative dollar amount with up to two decimal places.');
+        return;
+      }
+      try {
+        const res = await fetch('/v1/reports/z-report/close', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ counted_cash_cents: 20000 })
+          body: JSON.stringify({ managerPin, counted_cash_cents })
         });
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.error?.message || 'Could not close shift (HTTP ' + res.status + ').');
+        }
         alert('Day closed and recorded to local store.');
         closeZReportModal();
+      } catch (e) {
+        alert('Close failed: ' + e.message);
       }
     }
 
@@ -3980,7 +4250,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
       <div class="brand-mark">OS</div>
       <div>
         <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">CULINARYOS WORKSTATION INSTALLER</div>
-        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE v1.3.1 • FIRST-RUN SETUP WIZARD</div>
+        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE v1.3.2 • FIRST-RUN SETUP WIZARD</div>
       </div>
     </div>
     <span class="badge">ENGINE: #![FORBID(UNSAFE_CODE)]</span>
@@ -4017,7 +4287,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
           </div>
           <div>
             <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits)</label>
-            <input id="ownerPin" type="password" value="1234" maxlength="8" />
+            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required />
           </div>
         </div>
         <label>Select Restaurant Concept Template</label>
@@ -4220,6 +4490,388 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    async fn test_request(
+        app: &Router, method: &str, uri: &str, body: Option<Value>, token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn test_pin_session(app: &Router, pin: &str) -> Value {
+        let (status, body) = test_request(app, "POST", "/v1/auth/pin-login", Some(json!({"pin": pin})), None).await;
+        assert_eq!(status, StatusCode::OK);
+        body["data"].clone()
+    }
+
+    fn connect_bridge_fixture(svc: &StandaloneService, site_id: Uuid, expires_at: u64) {
+        let mut state = svc.inner.lock().unwrap();
+        let secret = state.saas_signing_secret.clone();
+        let payload = SaasEntitlementPayload {
+            grant_id: "test-bridge".into(),
+            customer_id: "test-customer".into(),
+            site_id,
+            plan_tier: "saas_pro".into(),
+            addons: BTreeSet::from([SaasAddon::CloudStorageSync, SaasAddon::OnlineOrderingBridge]),
+            cloud_endpoint: "https://cloud.example.test".into(),
+            issued_at_unix: 1,
+            expires_at_unix: expires_at,
+            offline_grace_seconds: 0,
+        };
+        let grant = SignedSaasGrant {
+            contract_version: 1,
+            key_id: None,
+            signature_hex: sign_entitlement_payload(&payload, &secret).unwrap(),
+            payload,
+        };
+        state.cloud.connect(grant, site_id, &secret, 1).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloud_relay_requires_authorization_and_persists_first_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let site = Uuid::from_u128(777);
+        let secret = "test-only-hmac-transition-secret";
+        let relay = "test-only-scoped-relay-token";
+        let route = "/v1/cloud/inbound-orders";
+        let svc = StandaloneService::open(&path, site, secret.into()).unwrap();
+        svc.inner.lock().unwrap().cloud_relay_token_digest = None;
+        connect_bridge_fixture(&svc, site, u64::MAX);
+        let app = svc.clone().router();
+        let order = json!({
+            "contractVersion": 1, "externalOrderId": "web-901", "idempotencyKey": "relay-901",
+            "customerName": "Test Customer", "fulfillmentMode": "pickup", "placedAtUnix": 1500,
+            "items": [{"menuItemId": "item-ribeye", "quantity": 2}]
+        });
+        for token in [None, Some("invalid"), Some(relay), Some("cos_sess_unknown")] {
+            let (status, _) = test_request(&app, "POST", route, Some(order.clone()), token).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let staff = test_pin_session(&app, "5678").await;
+        let owner = test_pin_session(&app, "1234").await;
+        let owner_token = owner["token"].as_str().unwrap();
+        let (status, _) = test_request(&app, "POST", route, Some(order.clone()), staff["token"].as_str()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        for items in [
+            json!([]),
+            json!([{"menuItemId": "item-ribeye", "quantity": 0}]),
+            json!([{"menuItemId": "item-ribeye", "quantity": -1}]),
+            json!([{"menuItemId": "item-unknown", "quantity": 1}]),
+            json!([{"menuItemId": "item-ribeye", "quantity": i64::MAX}]),
+        ] {
+            let mut invalid = order.clone();
+            invalid["items"] = items;
+            let (status, _) = test_request(&app, "POST", route, Some(invalid), Some(owner_token)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        let (status, original) = test_request(&app, "POST", route, Some(order.clone()), Some(owner_token)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let original = &original["data"];
+        assert_eq!(original["order"]["id"], "online-web-901");
+        assert_eq!(original["order"]["items"][0]["unitPriceCents"], 4600);
+        assert_eq!(original["tickets"].as_array().unwrap().len(), 1);
+        assert_eq!(original["deduplicated"], false);
+        let mut mismatch = order.clone();
+        mismatch["fulfillmentMode"] = json!("delivery");
+        let (status, _) = test_request(&app, "POST", route, Some(mismatch), Some(owner_token)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        {
+            let mut state = svc.inner.lock().unwrap();
+            let ticket_id = original["tickets"][0]["id"].as_str().unwrap();
+            state.store.bump_ticket(ticket_id).unwrap();
+        }
+        drop(app);
+        drop(svc);
+
+        let reopened = StandaloneService::open(&path, site, secret.into()).unwrap();
+        connect_bridge_fixture(&reopened, site, u64::MAX);
+        reopened.inner.lock().unwrap().cloud_relay_token_digest = Some(Sha256::digest(relay.as_bytes()).into());
+        let app = reopened.clone().router();
+        let (status, retry) = test_request(&app, "POST", route, Some(order.clone()), Some(relay)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry["data"]["deduplicated"], true);
+        assert_eq!(retry["data"]["order"], original["order"]);
+        assert_eq!(retry["data"]["tickets"], original["tickets"]);
+        let mut next = order;
+        next["externalOrderId"] = json!("web-902");
+        next["idempotencyKey"] = json!("relay-902");
+        let (status, _) = test_request(&app, "POST", route, Some(next), Some(relay)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let state = reopened.inner.lock().unwrap();
+        assert_eq!(state.store.list_orders().len(), 2);
+        assert_eq!(state.store.list_tickets(None).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cloud_menu_snapshot_checks_integrity_and_keeps_offline_pos_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("menu.db");
+        let site = Uuid::from_u128(777);
+        let svc = StandaloneService::open(&path, site, "test-only-hmac-transition-secret".into()).unwrap();
+        let app = svc.clone().router();
+        let owner = test_pin_session(&app, "1234").await;
+        let token = owner["token"].as_str();
+        let route = "/v1/menu/snapshot/apply";
+        let snapshot = json!({
+            "contractVersion": 1, "siteId": site, "snapshotId": "menu-first",
+            "issuedAt": 1500, "baseSince": 0,
+            "items": [{"menuItemId": "item-margherita", "name": "Margherita Special",
+                "priceCents": 1350, "station": "hot", "available": true, "revision": 1}],
+            "removedIds": [],
+            "contentSha256": "50ab46fe79a85d7ffea63ca57f19a8793cd9e21250acf7cd91d3d0f2dace6560"
+        });
+        let (status, _) = test_request(&app, "POST", route, Some(snapshot.clone()), token).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        connect_bridge_fixture(&svc, site, u64::MAX);
+        let original_price = svc.inner.lock().unwrap().store.get_menu_item("item-margherita").unwrap().price_cents;
+        for (path, value, expected) in [
+            ("/contentSha256", json!("00".repeat(32)), StatusCode::UNPROCESSABLE_ENTITY),
+            ("/items/0/priceCents", json!(-1), StatusCode::UNPROCESSABLE_ENTITY),
+            ("/siteId", json!(Uuid::nil()), StatusCode::FORBIDDEN),
+        ] {
+            let mut invalid = snapshot.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            let (status, _) = test_request(&app, "POST", route, Some(invalid), token).await;
+            assert_eq!(status, expected);
+            let state = svc.inner.lock().unwrap();
+            assert_eq!(state.store.get_menu_item("item-margherita").unwrap().price_cents, original_price);
+            assert_eq!(state.store.pending_outbox_len(), 0);
+        }
+        for deduplicated in [false, true] {
+            let (status, response) = test_request(&app, "POST", route, Some(snapshot.clone()), token).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response["data"]["deduplicated"], deduplicated);
+        }
+        assert_eq!(svc.inner.lock().unwrap().store.pending_outbox_len(), 1);
+        connect_bridge_fixture(&svc, site, 2);
+        let (status, _) = test_request(&app, "POST", route, Some(snapshot), token).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        let (status, response) = test_request(&app, "POST", "/v1/orders", Some(json!({
+            "orderId": "offline-menu-test", "tableNumber": "T1",
+            "items": [{"menuItemId": "item-margherita", "quantity": 1}]
+        })), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(response["data"]["items"][0]["unitPriceCents"], 1350);
+        drop(app);
+        drop(svc);
+        let reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.get_menu_item("item-margherita").unwrap().price_cents, 1350);
+        assert!(reopened.get_menu_item("item-ribeye").is_some());
+        assert_eq!(reopened.pending_outbox_len(), 2);
+    }
+
+    #[tokio::test]
+    async fn standalone_gates_non_pilot_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("pilot.db"), Uuid::from_u128(47), "test".into())
+            .unwrap().router();
+        for (method, uri) in [
+            ("POST", "/v1/payments/capture"),
+            ("POST", "/v1/payments/refund"),
+            ("POST", "/v1/payments/connect/link"),
+            ("POST", "/v1/webhooks/stripe"),
+            ("POST", "/v1/payments/webhook"),
+            ("POST", "/v1/webhooks/delivery/synthetic"),
+            ("GET", "/v1/webhooks/endpoints"),
+            ("POST", "/v1/webhooks/endpoints"),
+            ("GET", "/v1/webhooks/events"),
+            ("POST", "/v1/webhooks/events/synthetic/replay"),
+            ("GET", "/v1/talent/applications"),
+            ("PATCH", "/v1/talent/applications/synthetic/stage"),
+            ("POST", "/v1/talent/applications/synthetic/hire"),
+            ("GET", "/v1/talent/jobs"),
+            ("POST", "/v1/talent/jobs"),
+            ("GET", "/v1/jobs"),
+        ] {
+            let (status, body) = test_request(&app, method, uri, None, None).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
+            assert_eq!(body["ok"], false);
+            assert_eq!(body["error"]["code"], "NOT_IMPLEMENTED");
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_hardware_sends_exact_esc_pos_bytes_to_tcp_printer() {
+        use std::{io::Read, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("hardware.db"), Uuid::from_u128(48), "test".into(),
+        ).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        svc.inner.lock().unwrap().store.update_settings(json!({
+            "networkIp": addr.ip().to_string(), "networkPort": addr.port(),
+        })).unwrap();
+        let app = svc.router();
+
+        for (uri, body, expected) in [
+            ("/v1/orders/drawer/open", None, &b"\x1bp\x00\x19\xfa"[..]),
+            ("/v1/hardware/print", Some(json!({
+                "printerIp": addr.to_string(), "lines": ["Alley Katz", "Cash receipt"],
+            })), &b"\x1b@Alley Katz\nCash receipt\n\x1dVB\x00"[..]),
+            ("/v1/hardware/print", Some(json!({
+                "ip": addr.ip().to_string(), "port": addr.port(), "rawBase64": "G0BUZXN0Cg==",
+            })), &b"\x1b@Test\n"[..]),
+        ] {
+            let (status, body) = test_request(&app, "POST", uri, body, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["status"], "sent");
+            assert_eq!(body["data"]["transport"], "tcp");
+            assert_eq!(body["data"]["target"], addr.to_string());
+            assert_eq!(body["data"]["bytesSent"], expected.len());
+            assert_eq!(body["data"]["manualDrawerFallback"], false);
+
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut bytes = Vec::new();
+            socket.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_hardware_reports_loopback_and_manual_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("hardware.db"), Uuid::from_u128(49), "test".into())
+            .unwrap().router();
+        let (status, body) = test_request(&app, "POST", "/v1/hardware/kick-drawer",
+            Some(json!({"loopback": true})), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["status"], "sent");
+        assert_eq!(body["data"]["transport"], "loopback");
+        assert_eq!(body["data"]["bytesSent"], 5);
+        assert_eq!(body["data"]["manualDrawerFallback"], false);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        for (uri, body, expected, code) in [
+            ("/v1/hardware/kick-drawer", None, StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),
+            ("/v1/hardware/kick-drawer", Some(json!({"ip": "8.8.8.8"})),
+                StatusCode::FORBIDDEN, "HARDWARE_TARGET_FORBIDDEN"),
+            ("/v1/drawers/open", None, StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),
+            ("/v1/hardware/print", Some(json!({"text": "Receipt"})),
+                StatusCode::NOT_IMPLEMENTED, "HARDWARE_NOT_CONNECTED"),
+            ("/v1/hardware/kick-drawer", Some(json!({"ip": addr.to_string()})),
+                StatusCode::SERVICE_UNAVAILABLE, "HARDWARE_UNREACHABLE"),
+        ] {
+            let (status, body) = test_request(&app, "POST", uri, body, None).await;
+            assert_eq!(status, expected);
+            assert_eq!(body["ok"], false);
+            assert_eq!(body["status"], "unavailable");
+            assert_eq!(body["manualDrawerFallback"], true);
+            assert_eq!(body["error"]["code"], code);
+        }
+    }
+
+    #[tokio::test]
+    async fn pin_required_for_comp_and_device_token_and_failures_are_throttled() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(44), "test".into())
+            .unwrap().router();
+        for (uri, body) in [
+            ("/v1/payments/cash-comp", json!({"order_id": "irrelevant", "reason": "test"})),
+            ("/v1/auth/device-token", json!({})),
+        ] {
+            let (status, _) = test_request(&app, "POST", uri, Some(body), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        let (status, device) = test_request(&app, "POST", "/v1/auth/device-token",
+            Some(json!({"managerPin": "1234"})), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(hex::decode(device["data"]["token"].as_str().unwrap()
+            .strip_prefix("cos_dev_").unwrap()).unwrap().len(), 32);
+
+        for attempt in 0..6 {
+            let (status, body) = test_request(&app, "POST", "/v1/auth/pin-login",
+                Some(json!({"pin": "0000"})), None).await;
+            if attempt < 5 {
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            } else {
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+                assert_eq!(body["error"]["code"], "PIN_RETRY_LIMIT");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_rotation_revokes_standalone_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(45), "test".into()).unwrap();
+        let manager = svc.inner.lock().unwrap().store.add_staff(
+            "Shift manager".into(), StaffRole::Manager, "8492".into(), true,
+        ).unwrap();
+        let app = svc.clone().router();
+
+        for (pin, new_pin, new_role) in [
+            ("8492", Some("8493".into()), None),
+            ("8493", None, Some(StaffRole::Server)),
+        ] {
+            let session = test_pin_session(&app, pin).await;
+            let token = session["token"].as_str();
+            let (status, who) = test_request(&app, "GET", "/v1/auth/session", None, token).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(who["data"]["userId"], manager.id.to_string());
+            assert_eq!(who["data"]["displayName"], "Shift manager");
+            assert_eq!(who["data"]["role"], "manager");
+            assert_eq!(who["data"]["flsaTipPoolEligible"], false);
+            assert_eq!(who["data"]["hasHiringFiringAuthority"], true);
+
+            svc.inner.lock().unwrap().store.update_staff(manager.id, None, new_role, new_pin).unwrap();
+            for uri in ["/v1/admin/staff", "/v1/auth/me"] {
+                let (status, _) = test_request(&app, "GET", uri, None, token).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_cors_only_allows_local_origins() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("cors.db"), Uuid::from_u128(46), "test".into())
+            .unwrap().router();
+        for (origin, allowed) in [
+            ("http://127.0.0.1:5172", true),
+            ("http://localhost", true),
+            ("tauri://localhost", true),
+            ("https://evil.example", false),
+            ("http://127.0.0.1.evil.com", false),
+            ("http://localhost:65536", false),
+        ] {
+            for method in ["OPTIONS", "GET"] {
+                let response = app.clone().oneshot(Request::builder().method(method).uri("/health")
+                    .header(header::ORIGIN, origin).body(Body::empty()).unwrap()).await.unwrap();
+                let expected = match (method, allowed) {
+                    ("OPTIONS", true) => StatusCode::NO_CONTENT,
+                    ("OPTIONS", false) => StatusCode::FORBIDDEN,
+                    _ => StatusCode::OK,
+                };
+                assert_eq!(response.status(), expected, "{method} {origin}");
+                assert_eq!(response.headers()[header::VARY], "Origin");
+                assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .map(|value| value.to_str().unwrap()), allowed.then_some(origin));
+                assert_eq!(response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_HEADERS), allowed);
+                assert_eq!(response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_METHODS), allowed);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn standalone_router_executes_full_pos_kds_cash_and_saas_bridge_workflow() {
         let dir = tempfile::tempdir().unwrap();
@@ -4290,6 +4942,8 @@ mod tests {
         };
         let sig = sign_entitlement_payload(&payload, &secret).unwrap();
         let grant = SignedSaasGrant {
+            contract_version: 1,
+            key_id: None,
             payload,
             signature_hex: sig,
         };
@@ -4322,7 +4976,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_persists_reservations_voids_webhooks_commissary_and_tabs_across_restarts() {
+    async fn standalone_persists_pilot_records_and_rejects_webhook_mutations_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("persistence-restart.db");
         let site_id = Uuid::from_u128(2026);
@@ -4452,7 +5106,7 @@ mod tests {
                 .unwrap();
             assert_eq!(disp_del_res.status(), StatusCode::OK);
 
-            // 4. Register webhook endpoint & replay webhook event
+            // 4. Reject webhook endpoint registration and replay
             let wh_ep_res = app
                 .clone()
                 .oneshot(
@@ -4467,7 +5121,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(wh_ep_res.status(), StatusCode::CREATED);
+            assert_eq!(wh_ep_res.status(), StatusCode::NOT_IMPLEMENTED);
 
             let wh_replay_res = app
                 .clone()
@@ -4480,7 +5134,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(wh_replay_res.status(), StatusCode::OK);
+            assert_eq!(wh_replay_res.status(), StatusCode::NOT_IMPLEMENTED);
 
             // 5. Request commissary transfer
             let trf_res = app
@@ -4533,15 +5187,392 @@ mod tests {
         assert_eq!(displays[0].screen_type, "pastry_kds");
 
         let endpoints = guard.store.list_webhook_endpoints();
-        assert!(endpoints.iter().any(|e| e.id == "wh-ep-custom-99" && e.url == "https://erp.alleykatz.io/hooks"));
+        assert!(endpoints.iter().all(|e| e.id != "wh-ep-custom-99"));
 
         let events = guard.store.list_webhook_events();
-        assert!(events.iter().any(|e| e.status == "replayed"));
+        assert!(events.iter().all(|e| e.status != "replayed"));
 
         let transfers = guard.store.list_commissary_transfers();
         let trf = transfers.iter().find(|t| t.id == "trf-777").expect("trf-777 persisted");
         assert_eq!(trf.total_cost_cents, 64000);
         assert_eq!(trf.items_count, 8);
         assert_eq!(trf.status, "requested");
+    }
+
+    #[tokio::test]
+    async fn standalone_setup_is_one_time_and_staff_responses_exclude_pin_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(
+            &dir.path().join("setup.db"),
+            Uuid::from_u128(77001),
+            "test-saas-bridge-signing-secret-key".into(),
+        ).unwrap().router();
+        for expected in [StatusCode::OK, StatusCode::CONFLICT] {
+            let response = app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/setup/complete")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"restaurantName":"Synthetic","ownerPin":"8492","connectSaasDemo":false}"#))
+                    .unwrap(),
+            ).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let reset = app.clone().oneshot(
+            Request::builder().method("POST").uri("/v1/setup/reset").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(reset.status(), StatusCode::NOT_FOUND);
+        let login = test_pin_session(&app, "8492").await;
+        let token = login["token"].as_str().unwrap();
+        assert_eq!(hex::decode(token.strip_prefix("cos_sess_").unwrap()).unwrap().len(), 32);
+        assert!(!token.starts_with("rust-demo-"));
+        assert_ne!(login["mode"], "demo");
+        assert_eq!(login["accessToken"], token);
+        assert_eq!(login["authMode"], "rust_embedded_local");
+
+        for (body, expected) in [
+            (json!({"name":"Cashier","role":"server","pin":"9741"}), StatusCode::FORBIDDEN),
+            (json!({"name":"Cashier","role":"server","pin":"9741","ownerPin":"1234"}), StatusCode::FORBIDDEN),
+            (json!({"display_name":"Cashier","role":"server","pin":"9741","ownerPin":"8492"}), StatusCode::CREATED),
+        ] {
+            let response = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/admin/staff")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string())).unwrap(),
+            ).await.unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::CREATED {
+                let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                let member: Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(member["data"].get("pinDigest").is_none());
+                let uri = format!("/v1/admin/staff/{}", member["data"]["id"].as_str().unwrap());
+                let update = app.clone().oneshot(
+                    Request::builder().method("PATCH").uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"display_name":"Cashier Updated","ownerPin":"8492"}"#)).unwrap(),
+                ).await.unwrap();
+                assert_eq!(update.status(), StatusCode::OK);
+                let bytes = axum::body::to_bytes(update.into_body(), 65536).await.unwrap();
+                let updated: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(updated["data"]["displayName"], "Cashier Updated");
+                assert!(updated["data"].get("pinDigest").is_none());
+            }
+        }
+        let (status, _) = test_request(&app, "GET", "/v1/admin/staff", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let server = test_pin_session(&app, "9741").await;
+        let (status, _) = test_request(&app, "GET", "/v1/admin/staff", None, server["token"].as_str()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, value) = test_request(&app, "GET", "/v1/admin/staff", None, Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let member = &value["data"][0];
+        assert!(member["id"].is_string());
+        assert!(member["displayName"].is_string());
+        assert!(member.get("pinDigest").is_none());
+        for index in 0..6 {
+            let response = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/admin/staff")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"Denied","role":"owner","pin":"9742","ownerPin":"9741"}"#)).unwrap(),
+            ).await.unwrap();
+            let expected = if index == 5 { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::FORBIDDEN };
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[test]
+    fn concurrent_final_seat_tender_and_cancellation_commit_only_one_outcome() {
+        use crate::local_store::OrderStatus;
+        use std::{sync::Barrier, thread};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split-race.db");
+        let site = Uuid::from_u128(77001);
+        let secret = "test-saas-bridge-signing-secret-key".to_string();
+        let service = StandaloneService::open(&path, site, secret.clone()).unwrap();
+        let (order, plan) = {
+            let mut state = service.inner.lock().unwrap();
+            let order = state.store.create_order(
+                None,
+                "Split".into(),
+                vec![
+                    ("item-caesar".into(), 1, 1, 1),
+                    ("item-caesar".into(), 1, 2, 1),
+                ],
+            ).unwrap();
+            state.store.send_order_to_kitchen(&order.id).unwrap();
+            let plan = state.store.seat_split_progress(&order.id).unwrap().plan;
+            state.store.settle_seat_cash(
+                "first", &order.id, &plan.order_revision, 1, plan.seats[0].total_cents,
+            ).unwrap();
+            (order, plan)
+        };
+        let barrier = Barrier::new(2);
+        let (tender, cancellation) = thread::scope(|scope| {
+            let tender = scope.spawn(|| {
+                barrier.wait();
+                service.inner.lock().unwrap().store.settle_seat_cash(
+                    "final", &order.id, &plan.order_revision, 2, plan.seats[1].total_cents,
+                )
+            });
+            let cancellation = scope.spawn(|| {
+                barrier.wait();
+                service.inner.lock().unwrap().store.cancel_partial_seat_split(
+                    "cancel", &order.id, &plan.order_revision, "1234", "Guest left",
+                )
+            });
+            (tender.join().unwrap(), cancellation.join().unwrap())
+        });
+        assert_ne!(tender.is_ok(), cancellation.is_ok());
+        drop(service);
+
+        let mut reopened = LocalStore::open_or_init(&path, site).unwrap();
+        let expected_cash = if tender.is_ok() { order.total_cents } else { 0 };
+        let saved = reopened.get_order(&order.id).unwrap();
+        assert_eq!(saved.paid_cents, expected_cash);
+        assert_eq!(saved.status, if tender.is_ok() { OrderStatus::Paid } else { OrderStatus::Voided });
+        assert_eq!(reopened.get_z_report().cash_sales_cents, expected_cash);
+        let events = reopened.drain_sync_outbox().unwrap();
+        let outcomes = events.iter().filter(|event| {
+            matches!(event["operationId"].as_str(), Some("final" | "cancel"))
+        }).count();
+        assert_eq!(outcomes, 1);
+    }
+
+    #[tokio::test]
+    async fn test_scn001_sync_deltas_cash_and_manager_z_report_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("scn001-workflow.db");
+        let site_id = Uuid::from_u128(77001);
+        let secret = "test-saas-bridge-signing-secret-key".to_string();
+        let sealed_report;
+
+        {
+            let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
+            let app = svc.clone().router();
+
+            // 1. Create order
+            let create_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/orders")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"orderId":"ord-scn-1","tableNumber":"Quick Order","items":[{"menuItemId":"item-brussels","quantity":1,"unitPriceCents":1400,"seatNumber":1}]}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(create_res.status(), StatusCode::CREATED);
+
+            // 2. Send to kitchen
+            let send_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/v1/orders/ord-scn-1/send")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(send_res.status(), StatusCode::OK);
+
+            // 3. Sync deltas rejects card and settles cash finalize_payment
+            let card_delta_id = "delta-card-reject";
+            let delta_id = "delta-pay-999";
+            let delta_body = json!({
+                "deltas": [
+                    { "id": "delta-unsupported", "action": "unimplemented_action" },
+                    {
+                        "id": card_delta_id,
+                        "order_id": "ord-scn-1",
+                        "action": "finalize_payment",
+                        "payload": {
+                            "amount": 2000,
+                            "method": "card",
+                            "total": 2000
+                        }
+                    },
+                    {
+                        "id": delta_id,
+                        "order_id": "ord-scn-1",
+                        "action": "finalize_payment",
+                        "payload": {
+                            "amount": 2000,
+                            "method": "cash",
+                            "total": 2000
+                        }
+                    }
+                ]
+            });
+            let sync_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/pos/sync-deltas")
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::to_vec(&delta_body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sync_res.status(), StatusCode::OK);
+            let sync_bytes = axum::body::to_bytes(sync_res.into_body(), 1024 * 64).await.unwrap();
+            let sync_val: Value = serde_json::from_slice(&sync_bytes).unwrap();
+            let confirmed = sync_val["data"]["confirmedIds"].as_array().expect("confirmedIds array");
+            assert!(confirmed.iter().any(|v| v == delta_id));
+            assert!(!confirmed.iter().any(|v| v == card_delta_id));
+            let failures = sync_val["data"]["failures"].as_array().expect("failures array");
+            assert_eq!(failures.len(), 2);
+            assert!(failures.iter().any(|failure| failure["id"] == "delta-unsupported"));
+            assert!(!confirmed.iter().any(|id| id == "delta-unsupported"));
+
+            let conflicting_replay = app.clone().oneshot(
+                Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"deltas": [{"id": delta_id, "order_id": "another-order",
+                        "action": "finalize_payment", "payload": {"method": "cash", "amount": 2000}}]}).to_string()))
+                    .unwrap(),
+            ).await.unwrap();
+            let bytes = axum::body::to_bytes(conflicting_replay.into_body(), 65536).await.unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["data"]["confirmedIds"], json!([]));
+            assert!(value["data"]["failures"][0]["error"]
+                .as_str().unwrap().contains("cannot be replayed for this order"));
+            assert!(failures.iter().any(|failure| failure["id"] == card_delta_id));
+
+            let expected_cash = {
+                let guard = svc.inner.lock().unwrap();
+                let order = guard.store.get_order("ord-scn-1").unwrap();
+                assert_eq!(order.paid_cents, order.total_cents);
+                order.total_cents
+            };
+            for (id, method, succeeds) in [
+                (delta_id, "cash", true),
+                ("different-operation", "cash", false),
+                ("", "cash", false),
+                ("comp-operation", "comp", false),
+            ] {
+                let response = app.clone().oneshot(
+                    Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"deltas": [{"id": id, "order_id": "ord-scn-1",
+                            "action": "finalize_payment", "payload": {"method": method, "amount": 2000}}]}).to_string()))
+                        .unwrap(),
+                ).await.unwrap();
+                let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(value["data"]["confirmedIds"].as_array().unwrap().len(), usize::from(succeeds));
+                assert_eq!(svc.inner.lock().unwrap().store.get_z_report().cash_sales_cents, expected_cash);
+            }
+            for (body, status) in [
+                (json!({"staffId": Uuid::from_u128(1), "actualCashCountedCents": 22000}), StatusCode::FORBIDDEN),
+                (json!({"managerPin": "1234", "actualCashCountedCents": -1}), StatusCode::UNPROCESSABLE_ENTITY),
+                (json!({"managerPin": "1234"}), StatusCode::UNPROCESSABLE_ENTITY),
+            ] {
+                let response = app.clone().oneshot(
+                    Request::builder().method("POST").uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string())).unwrap(),
+                ).await.unwrap();
+                assert_eq!(response.status(), status);
+                assert!(!svc.inner.lock().unwrap().store.is_drawer_closed());
+            }
+
+            // 4a. Empty manager PIN attempt to close Z-report -> 403 Forbidden
+            let empty_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"","actualCashCountedCents":20000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(empty_close_res.status(), StatusCode::FORBIDDEN);
+
+            // 4b. Cashier PIN (5678) attempt to close Z-report -> 403 Forbidden
+            let cashier_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"5678","actualCashCountedCents":20000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cashier_close_res.status(), StatusCode::FORBIDDEN);
+
+            // 5. Manager PIN (1234) close Z-report -> 200 OK
+            let mgr_close_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(mgr_close_res.status(), StatusCode::OK);
+            let mgr_bytes = axum::body::to_bytes(mgr_close_res.into_body(), 1024 * 64).await.unwrap();
+            let mgr_val: Value = serde_json::from_slice(&mgr_bytes).unwrap();
+            assert_eq!(mgr_val["data"]["status"], "closed");
+            assert_eq!(mgr_val["data"]["zReportNumber"], "Z-NATIVE-001");
+            assert_eq!(mgr_val["data"]["closedBy"]["staffId"], Uuid::from_u128(1).to_string());
+            assert!(mgr_val["data"]["taxBreakdown"]["effectiveTaxRatePercent"].is_number());
+            sealed_report = mgr_val["data"].clone();
+
+            // 6. Idempotent re-close returns same sealed report
+            let reclose_res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/reports/z-report/close")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reclose_res.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(reclose_res.into_body(), 65536).await.unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["data"], sealed_report);
+        }
+
+        // 7. Restart persistence check
+        let reopened = StandaloneService::open(&db_path, site_id, secret).unwrap();
+        let app2 = reopened.router();
+        let read_res = app2
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/reports/z-report")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_res.status(), StatusCode::OK);
+        let read_bytes = axum::body::to_bytes(read_res.into_body(), 1024 * 64).await.unwrap();
+        let read_val: Value = serde_json::from_slice(&read_bytes).unwrap();
+        assert_eq!(read_val["data"]["status"], "closed");
+        assert_eq!(read_val["data"]["zReportNumber"], "Z-NATIVE-001");
+        assert_eq!(read_val["data"], sealed_report);
     }
 }

@@ -1,3 +1,5 @@
+> **SUPERSEDED / HISTORICAL SNAPSHOT (2026-11-18):** Do NOT treat this checkpoint as active release status. Subsequent verification in [docs/RECONSTRUCTION_REGISTER.md](RECONSTRUCTION_REGISTER.md) (`R02 packaged shift failure`) proved that the `v1.3.1` binary echoed cash syncs while leaving authoritative `paid_cents = 0` (`Do not use this artifact to certify cash settlement or shift close`). `v1.3.1` is preserved strictly as a historical archive artifact. Active execution is governed exclusively by the single canonical 3-Phase Dual-Track Plan in [docs/RECONSTRUCTION_EXECUTION_PLAN.md](RECONSTRUCTION_EXECUTION_PLAN.md) (Pilot 1 = Alley Katz `R02b`/Issue #18 on existing `"CulinaryOS"` React UI + Rust `standalone.rs`; `R04` cancelled; `R03` deferred behind pilot telemetry/Stage 3.3 gate with Track B Amber OS design feeder `docs/design/amber-os/`).
+
 # CulinaryOS Master Completion & Consolidation Checkpoint
 
 > **Purpose:** Persistent execution tracker so any agent or developer session can resume without losing context.

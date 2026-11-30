@@ -63,3 +63,11 @@ __pycache__/
 *$py.class
 .pytest_cache/
 .venv/
+
+# Hardware CAD & Render Binary Exports (preserved on disk)
+docs/hardware/**/exports/*.3mf
+docs/hardware/**/exports/*.step
+docs/hardware/**/exports/*.stl
+docs/hardware/**/exports/*.pdf
+docs/hardware/**/exports/*.png
+docs/hardware/**/__pycache__/

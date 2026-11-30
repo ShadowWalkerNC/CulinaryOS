@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">Amber OS Monochrome Thermal Mark</title>
+  <desc id="logo-desc">High-contrast 1-bit black-and-white Amber OS chamfered frame and A-frame beacon cutout engineered for thermal receipts and embossing.</desc>
+  <defs>
+    <style>
+      .mono-solid { fill: #000000; }
+      .mono-stroke { fill: none; stroke: #000000; stroke-width: 6; stroke-linejoin: miter; }
+      .mono-cut { fill: #FFFFFF; }
+    </style>
+  </defs>
+  <g id="icon">
+    <polygon class="mono-stroke" points="24,12 104,12 116,24 116,104 104,116 24,116 12,104 12,24" />
+    <path class="mono-solid" d="M64 28 L96 98 L81 98 L64 59 L47 98 L32 98 Z" />
+    <rect class="mono-cut" x="45" y="78" width="38" height="9" rx="4.5" />
+    <rect class="mono-solid" x="47" y="80" width="34" height="5" rx="2.5" />
+    <circle class="mono-cut" cx="64" cy="28" r="6" />
+    <circle class="mono-solid" cx="64" cy="28" r="3.5" />
+  </g>
+</svg>

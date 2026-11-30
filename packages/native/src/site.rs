@@ -17,7 +17,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 const STATIONS: [&str; 8] = [
@@ -232,7 +231,7 @@ async fn login(State(state): State<SiteService>, Json(body): Json<Login>) -> Rep
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(UNAUTHORIZED)?;
-    let verified = tokio::task::spawn_blocking(move || verify_pin(&body.pin, &stored))
+    let verified = tokio::task::spawn_blocking(move || crate::pin_verifier::verify(&body.pin, &stored))
         .await
         .map_err(|_| UNAVAILABLE)?;
     if !verified {
@@ -253,23 +252,6 @@ async fn login(State(state): State<SiteService>, Json(body): Json<Login>) -> Rep
         StatusCode::OK,
         json!({"token":session,"userId":user,"tenantId":state.site_id,"role":role,"displayName":display_name}),
     )
-}
-
-fn verify_pin(pin: &str, stored: &str) -> bool {
-    let Some((salt, hash)) = stored.split_once(':') else {
-        return false;
-    };
-    let mut expected = [0; 32];
-    if salt.len() != 32
-        || !salt.bytes().all(|b| b.is_ascii_hexdigit())
-        || hex::decode_to_slice(hash, &mut expected).is_err()
-    {
-        return false;
-    }
-    let mut output = [0; 32];
-    let params = scrypt::Params::new(14, 8, 1, output.len()).expect("fixed scrypt parameters");
-    scrypt::scrypt(pin.as_bytes(), salt.as_bytes(), &params, &mut output).is_ok()
-        && bool::from(output.ct_eq(&expected))
 }
 
 #[derive(Deserialize)]

@@ -1,3 +1,5 @@
+> **SUPERSEDED BY [docs/RECONSTRUCTION_EXECUTION_PLAN.md](RECONSTRUCTION_EXECUTION_PLAN.md):** This historical `CULINARYOS-101`–`110` Node/Hono (`apps/server`) + Railway + `"Vite browser shell"` plan is superseded by the single canonical 3-Phase Dual-Track Plan. Active execution ships Pilot 1 = Alley Katz (`R02b`/Issue #18) on Rust `standalone.rs` (`127.0.0.1:3000`) + `"CulinaryOS"` React UI via `apps/desktop/src-tauri` (Axum HTTP wrapper + `msedge --app`), advances post-pilot multi-terminal LAN and Cloud authority on Rust `site.rs` + PostgreSQL migrations `001–009` (with Node/Hono backends frozen/retired post-pilot), uses independent Muse T3 security/isolation audits, and keeps `R04` cancelled and `R03` deferred (fed by Track B Amber OS `docs/design/amber-os/`).
+
 # CulinaryOS hybrid release plan
 
 Revision 2, 2026-11-10. Working baseline: HEAD `4ca345f` plus pre-existing uncommitted release work. **Release status: NOT CERTIFIED.** This is the current execution checklist; [RELEASE_READINESS.md](RELEASE_READINESS.md) retains prior evidence. No historical test count is a current acceptance result.

@@ -1,0 +1,1765 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amber OS — Visual Click-Through Prototype (Deliverable 6)</title>
+  <style>
+    /* =====================================================================
+       AMBER OS TOKENS (tokens.json schemaVersion 1.0.0 — 100% Offline)
+       Zero external URLs, zero CDN fonts, zero external scripts.
+       ===================================================================== */
+    :root,
+    [data-theme="dark"] {
+      --canvas: #090D16;
+      --surface: #121824;
+      --surface-subtle: #1A2233;
+      --surface-elevated: #1E283D;
+      --text-primary: #F8FAFC;
+      --text-secondary: #CBD5E1;
+      --text-muted: #94A3B8;
+      --text-inverse: #090D16;
+      --accent-primary: #F59E0B;
+      --accent-primary-text: #090D16;
+      --accent-interactive: #FBBF24;
+      --accent-interactive-text: #090D16;
+      --status-success: #10B981;
+      --status-success-text: #090D16;
+      --status-warning: #F59E0B;
+      --status-warning-text: #090D16;
+      --status-danger: #F87171;
+      --status-danger-text: #090D16;
+      --status-info: #60A5FA;
+      --status-info-text: #090D16;
+      --border-subtle: #263248;
+      --border-strong: #64748B;
+      --modal-border: #64748B;
+      --hover-tint: rgba(255, 255, 255, 0.08);
+      --active-tint: rgba(255, 255, 255, 0.14);
+    }
+
+    [data-theme="light"] {
+      --canvas: #F8F9FA;
+      --surface: #FFFFFF;
+      --surface-subtle: #F1F3F5;
+      --surface-elevated: #FFFFFF;
+      --text-primary: #0F141F;
+      --text-secondary: #475569;
+      --text-muted: #526075;
+      --text-inverse: #F8FAFC;
+      --accent-primary: #F59E0B;
+      --accent-primary-text: #0F141F;
+      --accent-interactive: #B45309;
+      --accent-interactive-text: #FFFFFF;
+      --status-success: #047857;
+      --status-success-text: #FFFFFF;
+      --status-warning: #F59E0B;
+      --status-warning-text: #0F141F;
+      --status-danger: #B91C1C;
+      --status-danger-text: #FFFFFF;
+      --status-info: #1D4ED8;
+      --status-info-text: #FFFFFF;
+      --border-subtle: #CBD5E1;
+      --border-strong: #64748B;
+      --modal-border: #64748B;
+      --hover-tint: rgba(15, 20, 31, 0.06);
+      --active-tint: rgba(15, 20, 31, 0.12);
+    }
+
+    [data-theme="kds_high_contrast"] {
+      --canvas: #000000;
+      --surface: #0B0E14;
+      --surface-subtle: #141923;
+      --surface-elevated: #1C2331;
+      --text-primary: #FFFFFF;
+      --text-secondary: #E2E8F0;
+      --text-muted: #CBD5E1;
+      --text-inverse: #000000;
+      --accent-primary: #FBBF24;
+      --accent-primary-text: #000000;
+      --accent-interactive: #FDE047;
+      --accent-interactive-text: #000000;
+      --status-success: #34D399;
+      --status-success-text: #000000;
+      --status-warning: #FBBF24;
+      --status-warning-text: #000000;
+      --status-danger: #FCA5A5;
+      --status-danger-text: #000000;
+      --status-info: #38BDF8;
+      --status-info-text: #000000;
+      --border-subtle: #475569;
+      /* Strictly allowed on canvas/surface/surfaceSubtle ONLY; NEVER on surfaceElevated */
+      --border-strong: #98A6BA;
+      /* Modal border on surfaceElevated (#1C2331) uses accentPrimary (#FBBF24) to preserve >= 7.0:1 */
+      --modal-border: #FBBF24;
+      --hover-tint: rgba(255, 255, 255, 0.12);
+      --active-tint: rgba(255, 255, 255, 0.2);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas);
+      color: var(--text-primary);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+
+    .mono {
+      font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Disclosure Banner */
+    .disclosure-banner {
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      padding: 10px 16px;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border-strong);
+    }
+
+    /* Prototype Controls Bar */
+    .proto-toolbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .proto-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .proto-label {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    /* 6-State Button Engine */
+    .btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      min-width: 48px;
+      padding: 0 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: transform 75ms ease-out, background-color 100ms linear, opacity 100ms linear;
+    }
+
+    .btn-compact {
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 12px;
+      font-size: 13px;
+    }
+
+    .btn-kds {
+      min-height: 64px;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      width: 100%;
+    }
+
+    .btn-tall {
+      min-height: 56px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .btn:hover:not(:disabled):not([data-state="loading"]) {
+      filter: brightness(1.06);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+
+    .btn:active:not(:disabled):not([data-state="loading"]) {
+      transform: scale(0.97);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      border-color: var(--accent-primary);
+    }
+
+    .btn-success {
+      background: var(--status-success);
+      color: var(--status-success-text);
+      border-color: var(--status-success);
+    }
+
+    .btn-warning {
+      background: var(--status-warning);
+      color: var(--status-warning-text);
+      border-color: var(--status-warning);
+    }
+
+    .btn-danger {
+      background: var(--status-danger);
+      color: var(--status-danger-text);
+      border-color: var(--status-danger);
+    }
+
+    .btn-info {
+      background: var(--status-info);
+      color: var(--status-info-text);
+      border-color: var(--status-info);
+    }
+
+    .btn-outline {
+      background: transparent;
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .btn-active-pill {
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      border-color: var(--accent-primary);
+    }
+
+    /* Fixed-bounds loading & success overlay (zero layout shift) */
+    .btn .btn-label { transition: opacity 75ms linear; }
+    .btn[data-state="loading"] .btn-label,
+    .btn[data-state="success"] .btn-label { opacity: 0; }
+    .btn .btn-overlay {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      font-weight: 800;
+    }
+    .btn[data-state="loading"] .btn-overlay-loading { display: flex; }
+    .btn[data-state="success"] .btn-overlay-success {
+      display: flex;
+      background: var(--status-success);
+      color: var(--status-success-text);
+      border-radius: 7px;
+    }
+
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 2.5px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 9999px;
+      animation: spin 650ms linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Viewport Frame Wrapper */
+    .stage-wrapper {
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .device-frame {
+      width: 100%;
+      max-width: 1360px;
+      min-height: 760px;
+      background: var(--canvas);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: max-width 180ms ease;
+    }
+
+    .device-frame[data-viewport="tablet"] { max-width: 920px; }
+    .device-frame[data-viewport="mobile"] { max-width: 396px; }
+
+    /* Unified Shell Layout */
+    .app-shell {
+      display: flex;
+      flex: 1;
+      min-height: 700px;
+      position: relative;
+    }
+
+    .icon-rail {
+      width: 64px;
+      background: var(--surface);
+      border-right: 1px solid var(--border-subtle);
+      padding: 12px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+      transition: width 150ms ease;
+    }
+
+    .icon-rail.expanded { width: 240px; }
+
+    .device-frame[data-viewport="mobile"] .icon-rail { display: none; }
+    .app-shell[data-screen="kds"] .icon-rail,
+    .app-shell[data-screen="handheld"] .icon-rail { display: none; }
+
+    .rail-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px;
+      margin-bottom: 4px;
+    }
+
+    .rail-brand-text {
+      display: none;
+      font-weight: 800;
+      font-size: 16px;
+      white-space: nowrap;
+    }
+
+    .icon-rail.expanded .rail-brand-text { display: inline; }
+
+    .rail-btn {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 0 12px;
+      gap: 12px;
+      border-color: transparent;
+      background: transparent;
+    }
+
+    .rail-btn.active {
+      background: var(--accent-primary);
+      color: var(--accent-primary-text);
+      border-color: var(--accent-primary);
+    }
+
+    .rail-label { display: none; white-space: nowrap; }
+    .icon-rail.expanded .rail-label { display: inline; }
+
+    .workspace-col {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .top-chrome {
+      min-height: 56px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 6px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .app-shell[data-screen="kds"] .top-chrome,
+    .app-shell[data-screen="handheld"] .top-chrome { display: none; }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      padding: 2px 10px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+    }
+
+    .chip-success { background: var(--status-success); color: var(--status-success-text); border-color: var(--status-success); }
+    .chip-warning { background: var(--status-warning); color: var(--status-warning-text); border-color: var(--status-warning); }
+    .chip-danger { background: var(--status-danger); color: var(--status-danger-text); border-color: var(--status-danger); }
+    .chip-info { background: var(--status-info); color: var(--status-info-text); border-color: var(--status-info); }
+
+    .screen-pane { display: none; flex: 1; min-height: 0; }
+    .screen-pane.active { display: flex; flex-direction: column; }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    [data-theme="kds_high_contrast"] .card {
+      border-color: var(--border-strong);
+    }
+
+    .subtle-well {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 12px;
+    }
+
+    /* POS Layout */
+    .pos-split {
+      display: grid;
+      grid-template-columns: 1fr 376px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .device-frame[data-viewport="tablet"] .pos-split { grid-template-columns: 1fr 340px; }
+    .device-frame[data-viewport="mobile"] .pos-split { grid-template-columns: 1fr; }
+
+    .pos-menu-area {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .menu-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 12px;
+    }
+
+    .device-frame[data-viewport="mobile"] .menu-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+
+    .menu-tile {
+      min-height: 92px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-primary);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      transition: transform 75ms ease-out;
+    }
+
+    .menu-tile:active:not(:disabled) { transform: scale(0.97); }
+    .menu-tile:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+    .menu-tile:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .pos-ticket-pane {
+      background: var(--surface);
+      border-left: 1px solid var(--border-subtle);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .device-frame[data-viewport="mobile"] .pos-ticket-pane {
+      border-left: none;
+      border-top: 1px solid var(--border-strong);
+    }
+
+    .banner {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .banner-info { background: var(--status-info); color: var(--status-info-text); }
+    .banner-warning { background: var(--status-warning); color: var(--status-warning-text); }
+    .banner-danger { background: var(--status-danger); color: var(--status-danger-text); }
+    .banner-success { background: var(--status-success); color: var(--status-success-text); }
+
+    .ticket-lines {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+
+    .ticket-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--surface-subtle);
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .keypad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    /* KDS Layout */
+    .kds-top-strip {
+      min-height: 56px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border-strong);
+      padding: 8px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .kds-grid {
+      flex: 1;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 12px;
+      align-content: start;
+    }
+
+    .kds-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .kds-card.critical { border: 2px solid var(--status-danger); }
+
+    .kds-card-head {
+      padding: 12px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 800;
+      font-size: 16px;
+    }
+
+    .kds-age-onpace { background: var(--status-success); color: var(--status-success-text); }
+    .kds-age-warn { background: var(--status-warning); color: var(--status-warning-text); }
+    .kds-age-crit { background: var(--status-danger); color: var(--status-danger-text); }
+
+    .kds-card-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .kds-mod {
+      color: var(--accent-interactive);
+      font-size: 13px;
+      font-weight: 700;
+      margin-left: 14px;
+    }
+
+    .kds-allergy {
+      color: var(--status-danger);
+      font-size: 13px;
+      font-weight: 800;
+      margin-left: 14px;
+    }
+
+    .kds-recall-bar {
+      min-height: 64px;
+      background: var(--surface);
+      border-top: 1px solid var(--border-strong);
+      padding: 8px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* Admin & Devices */
+    .admin-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    .data-table th, .data-table td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      min-height: 48px;
+    }
+
+    .data-table th {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+    }
+
+    /* Right AI Drawer (Collapsed & Off by Default) */
+    .ai-drawer {
+      width: 340px;
+      background: var(--surface-elevated);
+      border-left: 2px solid var(--modal-border);
+      padding: 16px;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .ai-drawer.open { display: flex; }
+
+    /* Mobile Unlocked Bottom Nav (<768dp) */
+    .mobile-bottom-nav {
+      display: none;
+      min-height: 64px;
+      background: var(--surface);
+      border-top: 1px solid var(--border-strong);
+      padding: 6px 8px;
+      justify-content: space-around;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .device-frame[data-viewport="mobile"] .mobile-bottom-nav { display: flex; }
+    .app-shell[data-screen="kds"] .mobile-bottom-nav,
+    .app-shell[data-screen="handheld"] .mobile-bottom-nav { display: none; }
+
+    /* Handheld M02-HH */
+    .handheld-wrap {
+      max-width: 412px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      border-left: 1px solid var(--border-subtle);
+      border-right: 1px solid var(--border-subtle);
+      background: var(--canvas);
+    }
+
+    .handheld-header {
+      min-height: 48px;
+      padding: 6px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .handheld-dock {
+      min-height: 68px;
+      padding: 8px 12px;
+      background: var(--surface-elevated);
+      border-top: 2px solid var(--modal-border);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    /* Cloud Bridge Grid */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    /* Command Palette Modal (Cmd/Ctrl+K) — SurfaceElevated border obeys KDS >=7.0:1 rule */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 72px 16px 16px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .cmd-modal {
+      width: 100%;
+      max-width: 560px;
+      background: var(--surface-elevated);
+      border: 2px solid var(--modal-border);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .cmd-input {
+      width: 100%;
+      min-height: 52px;
+      padding: 12px 16px;
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+      border: none;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: inherit;
+      font-size: 16px;
+      outline: none;
+    }
+
+    .cmd-list {
+      max-height: 320px;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .cmd-item {
+      min-height: 48px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 14px;
+      width: 100%;
+    }
+
+    .cmd-item.selected,
+    .cmd-item:hover {
+      background: var(--surface-subtle);
+      border-color: var(--accent-primary);
+    }
+
+    .muted { color: var(--text-muted); font-size: 13px; }
+    .sec { color: var(--text-secondary); font-size: 14px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  </style>
+</head>
+<body>
+  <!-- Mandatory Top Disclosure Banner -->
+  <div class="disclosure-banner" role="banner">
+    <span>⚠ Visual Click-Through Validation Only — Decoupled from Deliverable 9 Native Rust Architecture</span>
+    <span class="mono">Amber OS v1.0.0 · 100% Offline Prototype · Pilot 1 stays legacy CulinaryOS React until Stage 3.3 Go/No-Go</span>
+  </div>
+
+  <!-- Prototype Controls: Theme Switcher, Screen Tabs, Viewport Preview, Cmd+K -->
+  <div class="proto-toolbar">
+    <div class="proto-group" role="tablist" aria-label="Amber OS Screens">
+      <span class="proto-label">Screen</span>
+      <button class="btn btn-compact btn-active-pill" data-screen-tab="pos" onclick="setScreen('pos')">POS Checkout</button>
+      <button class="btn btn-compact" data-screen-tab="kds" onclick="setScreen('kds')">KDS Station</button>
+      <button class="btn btn-compact" data-screen-tab="admin" onclick="setScreen('admin')">Admin &amp; Devices</button>
+      <button class="btn btn-compact" data-screen-tab="handheld" onclick="setScreen('handheld')">Handheld</button>
+      <button class="btn btn-compact" data-screen-tab="cloud" onclick="setScreen('cloud')">Cloud Bridge Status</button>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">Theme</span>
+      <button class="btn btn-compact btn-active-pill" data-theme-btn="dark" onclick="setTheme('dark')">Dark Workstation</button>
+      <button class="btn btn-compact" data-theme-btn="light" onclick="setTheme('light')">Light Daylight</button>
+      <button class="btn btn-compact" data-theme-btn="kds_high_contrast" onclick="setTheme('kds_high_contrast')">KDS High-Contrast OLED</button>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">Viewport</span>
+      <button class="btn btn-compact btn-active-pill" data-vp-btn="desktop" onclick="setViewport('desktop')">Desktop ≥1280</button>
+      <button class="btn btn-compact" data-vp-btn="tablet" onclick="setViewport('tablet')">Tablet 920</button>
+      <button class="btn btn-compact" data-vp-btn="mobile" onclick="setViewport('mobile')">Mobile &lt;768</button>
+      <button class="btn btn-compact btn-outline mono" onclick="openCmdPalette()">⌘K / Ctrl+K</button>
+    </div>
+  </div>
+
+  <!-- Interactive Frame -->
+  <div class="stage-wrapper">
+    <div class="device-frame" id="deviceFrame" data-viewport="desktop">
+      <div class="app-shell" id="appShell" data-screen="pos">
+
+        <!-- Collapsible Left Icon Rail (64dp / 240dp) -->
+        <aside class="icon-rail" id="iconRail" aria-label="Amber OS Icon Rail">
+          <div class="rail-brand">
+            <svg width="36" height="36" viewBox="0 0 128 128" role="img" aria-label="Amber OS Icon">
+              <polygon points="32,8 96,8 120,32 120,96 96,120 32,120 8,96 8,32" fill="#090D16" stroke="#F59E0B" stroke-width="6"/>
+              <path d="M64 30 L94 96 L80 96 L64 58 L48 96 L34 96 Z" fill="#F59E0B"/>
+              <rect x="44" y="74" width="40" height="8" rx="4" fill="#F8FAFC"/>
+              <circle cx="64" cy="24" r="7" fill="#10B981"/>
+            </svg>
+            <span class="rail-brand-text">Amber <span style="color:var(--accent-primary)">OS</span></span>
+          </div>
+          <button class="btn rail-btn" onclick="toggleRail()" title="Expand / Collapse Rail (64dp / 240dp)">
+            <span class="mono">⇄</span><span class="rail-label">Collapse Rail (64/240dp)</span>
+          </button>
+          <button class="btn rail-btn active" data-rail="pos" onclick="setScreen('pos')">
+            <span>◈</span><span class="rail-label">POS &amp; Checkout (M02)</span>
+          </button>
+          <button class="btn rail-btn" data-rail="kds" onclick="setScreen('kds')">
+            <span>▦</span><span class="rail-label">KDS OLED Station (M03)</span>
+          </button>
+          <button class="btn rail-btn" data-rail="admin" onclick="setScreen('admin')">
+            <span>⚙</span><span class="rail-label">Admin &amp; Devices (M17)</span>
+          </button>
+          <button class="btn rail-btn" data-rail="handheld" onclick="setScreen('handheld')">
+            <span>▯</span><span class="rail-label">Handheld M02-HH</span>
+          </button>
+          <button class="btn rail-btn" data-rail="cloud" onclick="setScreen('cloud')">
+            <span>☁</span><span class="rail-label">Cloud Bridge (M22/R04)</span>
+          </button>
+        </aside>
+
+        <!-- Primary Workspace Column -->
+        <div class="workspace-col">
+          <!-- Top Utility Chrome -->
+          <header class="top-chrome">
+            <div class="row">
+              <span class="chip chip-success" id="localStatusChip">● Repo 1 Local Autonomous</span>
+              <span class="chip" id="railWidthReadout">Rail: 64dp</span>
+              <span class="chip mono" id="offlineBadge" style="display:none"></span>
+            </div>
+            <div class="row">
+              <button class="btn btn-compact btn-outline mono" onclick="openCmdPalette()">Search ⌘K</button>
+              <button class="btn btn-compact btn-outline" id="aiToggleBtn" onclick="toggleAiDrawer()">AI Drawer: OFF</button>
+            </div>
+          </header>
+
+          <!-- ===============================================================
+               SCREEN 1: POS CHECKOUT (M02)
+               =============================================================== -->
+          <section class="screen-pane active" id="screen-pos">
+            <div class="pos-split">
+              <div class="pos-menu-area">
+                <div class="between">
+                  <div>
+                    <div style="font-size:20px;font-weight:800">Table 14 — Whole-Check POS (M02)</div>
+                    <div class="muted">Repo 1 Local · Integer-Cent Money · Role Default: FOH Light / Bar Dark</div>
+                  </div>
+                  <div class="row">
+                    <button class="btn btn-compact" id="seatPreviewToggle" onclick="toggleSeatPreview()">Seat Preview: OFF</button>
+                    <button class="btn btn-compact" id="offlineToggle" onclick="toggleOfflineMode()">Network: Online</button>
+                  </div>
+                </div>
+
+                <!-- Printer / Drawer Hardware Simulation Selector -->
+                <div class="subtle-well between">
+                  <span class="sec" style="font-weight:700">Checkout Printer / 24V RJ12 Drawer Mode:</span>
+                  <div class="row">
+                    <button class="btn btn-compact btn-active-pill" data-hw-mode="confirmed" onclick="setHwMode('confirmed')">TCP :9100 Confirmed</button>
+                    <button class="btn btn-compact" data-hw-mode="manual_fallback" onclick="setHwMode('manual_fallback')">Manual Drawer Fallback (!kicked)</button>
+                    <button class="btn btn-compact" data-hw-mode="uncertain" onclick="setHwMode('uncertain')">Uncertain Send (Timeout)</button>
+                  </div>
+                </div>
+
+                <!-- Menu Grid -->
+                <div class="menu-grid" id="posMenuGrid"></div>
+
+                <!-- Offline & Hardware Telemetry Footer -->
+                <div class="subtle-well between">
+                  <span class="mono" style="font-size:12px" id="posTelemetry">Printer 192.168.1.50:9100 READY · RJ12 Pin 2 (1B 70 00 19 FA) · 0 offline deltas</span>
+                  <span class="chip">FLSA Pool: Hours-Weighted</span>
+                </div>
+              </div>
+
+              <!-- Right Ticket & Whole-Check Cash Checkout Pane -->
+              <aside class="pos-ticket-pane">
+                <div class="between">
+                  <strong style="font-size:17px">Check #CHK-1042</strong>
+                  <span class="chip mono" id="seatCountPill">All Seats (2)</span>
+                </div>
+
+                <!-- Explicit isSeatPreview Banner -->
+                <div class="banner banner-info" id="seatPreviewBanner" style="display:none">
+                  <span>Seat 2 Preview Only — Whole-Check Cash Settle Active (Stage 3.1 gates split)</span>
+                  <button class="btn btn-compact" onclick="toggleSeatPreview()">Show All Seats</button>
+                </div>
+
+                <!-- Ticket Line Items -->
+                <div class="ticket-lines" id="ticketLines"></div>
+
+                <!-- Totals in JetBrains Mono -->
+                <div class="subtle-well">
+                  <div class="between"><span>Subtotal</span><span class="mono" id="posSubtotal">$0.00</span></div>
+                  <div class="between"><span>Tax (8.0%)</span><span class="mono" id="posTax">$0.00</span></div>
+                  <div class="between" style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border-subtle);font-weight:800;font-size:22px">
+                    <span>WHOLE CHECK</span><span class="mono" id="posTotal">$0.00</span>
+                  </div>
+                </div>
+
+                <!-- Quick Cash Tender Buttons (56dp) -->
+                <div>
+                  <div class="muted" style="margin-bottom:6px">Quick Cash Tender (Integer Cents · 6-State Physics)</div>
+                  <div class="keypad-grid">
+                    <button class="btn btn-tall mono" onclick="selectTender('exact')">Exact</button>
+                    <button class="btn btn-tall mono" onclick="selectTender(2000)">$20</button>
+                    <button class="btn btn-tall mono" onclick="selectTender(5000)">$50</button>
+                  </div>
+                  <div class="between" style="margin-top:8px">
+                    <span class="sec">Tendered: <strong class="mono" id="tenderedLabel">Exact</strong></span>
+                    <span class="sec">Change: <strong class="mono" id="changeDueLabel">$0.00</strong></span>
+                  </div>
+                </div>
+
+                <!-- Primary Settle & Offline Card Guard -->
+                <div class="row" style="flex-direction:column;align-items:stretch">
+                  <button class="btn btn-tall btn-primary" id="settleCashBtn" onclick="settleCash()">
+                    <span class="btn-label" id="settleBtnText">Settle Whole Check (Cash)</span>
+                    <span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span>
+                    <span class="btn-overlay btn-overlay-success">✓ SETTLED</span>
+                  </button>
+                  <button class="btn btn-outline" id="cardPayBtn" onclick="attemptCardPay()">
+                    <span class="btn-label">Card Reader (Stripe Terminal Phase 3)</span>
+                  </button>
+                </div>
+
+                <!-- Paid / Manual Drawer Fallback / Uncertain Banner -->
+                <div id="posResultBox" style="display:none"></div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- ===============================================================
+               SCREEN 2: KDS OLED STATION (M03)
+               =============================================================== -->
+          <section class="screen-pane" id="screen-kds">
+            <div class="kds-top-strip">
+              <div class="row">
+                <strong style="font-size:18px">KDS STATION: GRILL (M03)</strong>
+                <span class="chip mono" id="allDayStrip">ALL-DAY: 3× Burger · 2× Ribeye · 1× Salmon</span>
+              </div>
+              <div class="row">
+                <span class="chip">Hotkeys: [1–4] Bump · [R] Recall · [Space] First</span>
+                <button class="btn btn-compact btn-warning" onclick="resetKdsTickets()">Reset Demo Tickets</button>
+              </div>
+            </div>
+
+            <!-- Course-Hold Escalation Banner -->
+            <div class="banner banner-warning" id="courseHoldBanner" style="margin:12px 16px 0">
+              <span>⚠ COURSE-HOLD ESCALATION (≥12m): Table 14 Course 2 held <strong class="mono">13:20</strong> — Mains ready to fire</span>
+              <button class="btn btn-compact" id="fireCourseBtn" onclick="fireHeldCourse()">
+                <span class="btn-label">Fire Course 2</span>
+                <span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span>
+                <span class="btn-overlay btn-overlay-success">✓ FIRED</span>
+              </button>
+            </div>
+
+            <!-- KDS Ticket Cards Grid -->
+            <div class="kds-grid" id="kdsGrid"></div>
+
+            <!-- Bottom Pacing & 60s Undo Recall Tray -->
+            <div class="kds-recall-bar">
+              <div class="row">
+                <span class="chip mono">Avg Ticket: 08:14</span>
+                <span class="chip">borderStrong #98A6BA: Canvas/Surface/Subtle ONLY (≥7.0:1)</span>
+              </div>
+              <div class="row" id="kdsRecallTray">
+                <span class="muted">60s Recall Tray empty — bump any ticket to test undo</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===============================================================
+               SCREEN 3: ADMIN OPERATIONS & CENTRALIZED DEVICE DIRECTORY (M01/M17/M20)
+               =============================================================== -->
+          <section class="screen-pane" id="screen-admin">
+            <div class="admin-body">
+              <div class="between">
+                <div>
+                  <div style="font-size:22px;font-weight:800">Admin Operations &amp; Centralized Device Directory (M01 · M17 · M20)</div>
+                  <div class="muted">Unified &lt;768dp Unlocked Mobile Shell · Rail 64dp/240dp · Structural Gaps G1–G4 Resolved</div>
+                </div>
+                <div class="row">
+                  <button class="btn btn-compact btn-primary" onclick="runSixStateDemo(this, 'Pairing QR Issued')">
+                    <span class="btn-label">+ Pair LAN Device (M17-03)</span>
+                    <span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span>
+                    <span class="btn-overlay btn-overlay-success">✓ READY</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Resolved Legacy Structural Gaps G1–G4 Proof Strip -->
+              <div class="card">
+                <div style="font-weight:800;margin-bottom:8px">Resolved Legacy Navigation &amp; Route Fixes (G1–G4)</div>
+                <div class="row">
+                  <span class="chip chip-success">G1: CampaignStudio Mounted (M16-01 · Repo 2 Bridge)</span>
+                  <span class="chip chip-success">G2: /v1/reservations UI Active (M09-02)</span>
+                  <span class="chip chip-success">G3: /tools Fixed → Extensions &amp; Marketplace (M18-01)</span>
+                  <span class="chip chip-success">G4: /displays (M10-01) &amp; /interagency/consent (M18-03) Linked</span>
+                  <span class="chip chip-info">FLSA Gate: Managers Excluded (29 U.S.C. 203(m)(2)(B))</span>
+                </div>
+              </div>
+
+              <!-- Active Commercial Peripherals Table -->
+              <div class="card" style="overflow-x:auto">
+                <div class="between" style="margin-bottom:10px">
+                  <strong>Section A — Active Commercial Peripherals (Repo 1 Local)</strong>
+                  <span class="chip chip-success">Pilot / Live Backend</span>
+                </div>
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Device &amp; Model</th>
+                      <th>Protocol / Transport</th>
+                      <th>Status &amp; Hardware Guard</th>
+                      <th>Action (≥48dp)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Epson TM-m30III</strong> (FOH Receipt)</td>
+                      <td class="mono">TCP 192.168.1.50:9100</td>
+                      <td><span class="chip chip-success">● Confirmed ACK</span></td>
+                      <td><button class="btn btn-compact" onclick="runSixStateDemo(this, 'Printed')"><span class="btn-label">Test Print</span><span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span><span class="btn-overlay btn-overlay-success">✓ OK</span></button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Star TSP143IV</strong> (FOH Thermal)</td>
+                      <td class="mono">LAN / CloudPRNT</td>
+                      <td><span class="chip chip-warning">⚠ Enable ESC/POS Emulation or StarPRNT</span></td>
+                      <td><button class="btn btn-compact" onclick="runSixStateDemo(this, 'Checked')"><span class="btn-label">Verify Driver</span><span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span><span class="btn-overlay btn-overlay-success">✓ OK</span></button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Star SP742 / Epson TM-U220B</strong> (BOH)</td>
+                      <td class="mono">LAN :9100 Impact</td>
+                      <td><span class="chip chip-success">● Heat-Safe &gt;140°F</span></td>
+                      <td><button class="btn btn-compact" onclick="runSixStateDemo(this, 'Chit Sent')"><span class="btn-label">Test Chit</span><span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span><span class="btn-overlay btn-overlay-success">✓ OK</span></button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>APG Vasario 1616</strong> (24V Cash Drawer)</td>
+                      <td class="mono">Printer DK 6-pin RJ12</td>
+                      <td><span class="chip chip-info">Pin 2: 1B 70 00 19 FA (Never phone cable)</span></td>
+                      <td><button class="btn btn-compact" onclick="runSixStateDemo(this, 'Kicked')"><span class="btn-label">Kick Test</span><span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span><span class="btn-overlay btn-overlay-success">✓ OK</span></button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Stripe WisePOS E / S700</strong></td>
+                      <td class="mono">Stripe Terminal SDK</td>
+                      <td><span class="chip">Planned Ph.3 · SAQ-A (Zero PAN/CVV)</span></td>
+                      <td><button class="btn btn-compact" disabled><span class="btn-label">Phase 3 Gate</span></button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Walmart onn. 4K</strong> (Signage / TV)</td>
+                      <td class="mono">LAN Paired (ADB)</td>
+                      <td><span class="chip chip-success">● Online · 32dp Overscan Safe</span></td>
+                      <td><button class="btn btn-compact" onclick="runSixStateDemo(this, 'Pinged')"><span class="btn-label">Identify</span><span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span><span class="btn-overlay btn-overlay-success">✓ OK</span></button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Planned / Unapproved Hardware Placeholders -->
+              <div class="card" style="border-style:dashed">
+                <div class="between" style="margin-bottom:8px">
+                  <strong>Section B — Planned / Unapproved Hardware Placeholders (NOT FOR MANUFACTURING)</strong>
+                  <span class="chip chip-danger">PLANNED / UNAPPROVED</span>
+                </div>
+                <div class="muted" style="margin-bottom:10px">Reserved edition-gated capability slots only — zero firmware, zero PCB schematics, zero manufacturing commitment.</div>
+                <div class="row">
+                  <span class="chip" style="opacity:0.65">Model 1: Offline Mono Table Tent (CAD L2 fit-check only)</span>
+                  <span class="chip" style="opacity:0.65">Model 2: Connected Mono Table Tent (Planned P2)</span>
+                  <span class="chip" style="opacity:0.65">Model 3: USB Color LCD / e-Paper (Planned P2)</span>
+                  <span class="chip" style="opacity:0.65">Packages 14–20: COS Room · Facility · Dietary · Linen · Access · Dispatch · Event</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===============================================================
+               SCREEN 4: DEDICATED HANDHELD (M02-HH)
+               =============================================================== -->
+          <section class="screen-pane" id="screen-handheld">
+            <div class="handheld-wrap">
+              <div class="handheld-header">
+                <strong>T-14 · Seat 2</strong>
+                <span class="chip chip-success mono" id="hhOutboxChip">Outbox: 0 (ios-UUID)</span>
+              </div>
+              <div style="padding:12px;display:flex;flex-direction:column;gap:10px;flex:1">
+                <div class="row">
+                  <button class="btn btn-compact btn-active-pill">S1</button>
+                  <button class="btn btn-compact">S2</button>
+                  <button class="btn btn-compact">C1 Apps</button>
+                  <button class="btn btn-compact">C2 Mains</button>
+                </div>
+                <div class="muted">Zero side rail · Mandatory Rule 13 Bottom Thumb-Zone Dock (≥64dp)</div>
+                <div class="card" style="padding:12px;display:flex;justify-content:space-between;align-items:center">
+                  <div>
+                    <div style="font-weight:700">Smash Burger</div>
+                    <div class="muted">Allergens: Gluten, Dairy</div>
+                  </div>
+                  <button class="btn btn-compact mono" onclick="hhAddItem('Smash Burger', 1650)">+$16.50</button>
+                </div>
+                <div class="card" style="padding:12px;display:flex;justify-content:space-between;align-items:center">
+                  <div>
+                    <div style="font-weight:700">Pan-Seared Salmon</div>
+                    <div class="muted">Allergens: Fish · GF</div>
+                  </div>
+                  <button class="btn btn-compact mono" onclick="hhAddItem('Pan-Seared Salmon', 2800)">+$28.00</button>
+                </div>
+                <div class="card" style="padding:12px;display:flex;justify-content:space-between;align-items:center;opacity:0.5">
+                  <div>
+                    <div style="font-weight:700">Truffle Fries</div>
+                    <div class="muted">86'd from KDS (Auto-Disabled)</div>
+                  </div>
+                  <button class="btn btn-compact" disabled>86'd</button>
+                </div>
+                <div class="subtle-well" id="hhTicketSummary">
+                  <div class="between"><strong>Current Tableside Bag</strong><span class="mono" id="hhBagTotal">$16.50 (1 item)</span></div>
+                </div>
+              </div>
+              <!-- Mandatory Bottom Thumb-Zone Dock -->
+              <div class="handheld-dock">
+                <button class="btn btn-tall btn-outline" onclick="setScreen('pos')">View Full POS</button>
+                <button class="btn btn-tall btn-primary" onclick="hhSendKitchen(this)">
+                  <span class="btn-label">Send to Kitchen</span>
+                  <span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span>
+                  <span class="btn-overlay btn-overlay-success">✓ SENT</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===============================================================
+               SCREEN 5: R04 CLOUD BRIDGE STATUS (M22)
+               =============================================================== -->
+          <section class="screen-pane" id="screen-cloud">
+            <div class="admin-body">
+              <div class="between">
+                <div>
+                  <div style="font-size:22px;font-weight:800">R04 Private SaaS Cloud Bridge Status (M22)</div>
+                  <div class="muted">Repo 1 (<span class="mono">culinaryos</span>) ↔ Repo 2 (<span class="mono">culinaryos-cloud</span>) · Unidirectional Asymmetric Ed25519 Trust</div>
+                </div>
+                <div class="row">
+                  <button class="btn btn-compact btn-active-pill" data-grant-btn="active" onclick="setGrantState('active')">Grant Active</button>
+                  <button class="btn btn-compact" data-grant-btn="expired" onclick="setGrantState('expired')">Simulate 402 SAAS_GRANT_EXPIRED</button>
+                </div>
+              </div>
+
+              <!-- Cloud-Only 402 Notice (Local Autonomy Preserved) -->
+              <div class="banner banner-warning" id="grantExpiredBanner" style="display:none">
+                <span>⚠ 402 SAAS_GRANT_EXPIRED — Cloud sync &amp; online relay paused. Local POS, KDS, Cash Settlement, Drawer &amp; Z-Report remain 100% AUTONOMOUS.</span>
+                <button class="btn btn-compact" onclick="setGrantState('active')">Refresh Grant</button>
+              </div>
+
+              <div class="banner banner-success" id="grantActiveBanner">
+                <span>● SignedSaasGrant_v1 Verified (Ed25519) · Cache-Control: no-store · Local &amp; Cloud Bridge Operational</span>
+              </div>
+
+              <div class="two-col">
+                <div class="card">
+                  <div style="font-weight:800;margin-bottom:10px">Asymmetric Ed25519 Grant Verification (Repo 1)</div>
+                  <div class="subtle-well mono" style="font-size:13px;display:flex;flex-direction:column;gap:6px">
+                    <div>contractVersion: <strong>1</strong></div>
+                    <div>keyId: <strong>"ed25519-2026-q4-a"</strong> (Pinned Pubkey ONLY)</div>
+                    <div>signingSecretInRepo1: <strong>FALSE (HMAC Removed)</strong></div>
+                    <div>siteIdMatch: <strong>local.site_id == grant.siteId (OK)</strong></div>
+                    <div>planTier: <strong>saas_pro</strong> · addons: [SYNC, ONLINE]</div>
+                    <div>grantState: <strong id="grantStateMono">ACTIVE (grace: 604800s)</strong></div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div style="font-weight:800;margin-bottom:10px">Versioned Bridge Pipelines (/v1/cloud/*)</div>
+                  <div style="display:flex;flex-direction:column;gap:10px">
+                    <div class="subtle-well between">
+                      <div>
+                        <strong>1. Outbox Delta Push</strong>
+                        <div class="mono muted">POST /v1/cloud/sync · batchId: sync-9a4f7c12</div>
+                      </div>
+                      <span class="chip chip-success" id="pipeSyncChip">200 Dedup OK</span>
+                    </div>
+                    <div class="subtle-well between">
+                      <div>
+                        <strong>2. Menu Snapshot Pull</strong>
+                        <div class="mono muted">GET /v1/menu/snapshot · SHA-256 verified</div>
+                      </div>
+                      <span class="chip chip-success" id="pipeSnapChip">Applied</span>
+                    </div>
+                    <div class="subtle-well between">
+                      <div>
+                        <strong>3. Inbound Order Relay</strong>
+                        <div class="mono muted">POST /v1/cloud/inbound-orders · Local Reprice</div>
+                      </div>
+                      <span class="chip chip-success" id="pipeRelayChip">Bearer Verified</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card between">
+                <div>
+                  <strong>Local Station Autonomy Proof (Zero Cloud Dependency)</strong>
+                  <div class="muted">POS Order Entry, KDS Bumping, Cash Settlement, 24V Drawer Kick, and FLSA Z-Reports never block on Repo 2.</div>
+                </div>
+                <span class="chip chip-success">100% OFFLINE AUTONOMOUS</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Unlocked Mobile Bottom Nav (<768dp) -->
+          <nav class="mobile-bottom-nav" aria-label="Unlocked Mobile Navigation">
+            <button class="btn btn-compact" onclick="setScreen('pos')">POS</button>
+            <button class="btn btn-compact" onclick="setScreen('kds')">KDS</button>
+            <button class="btn btn-compact" onclick="setScreen('admin')">Admin</button>
+            <button class="btn btn-compact" onclick="setScreen('handheld')">HH</button>
+            <button class="btn btn-compact" onclick="openCmdPalette()">⌘K</button>
+          </nav>
+        </div>
+
+        <!-- Collapsible Context-Aware AI Drawer (360dp, OFF by default per AGENTS.md Rule 6) -->
+        <aside class="ai-drawer" id="aiDrawer" aria-label="Chef's Intelligence Drawer">
+          <div class="between">
+            <strong>Chef's Intelligence (M19-02)</strong>
+            <button class="btn btn-compact" onclick="toggleAiDrawer()">✕</button>
+          </div>
+          <span class="chip chip-info">Feature Flagged · OFF by Default · ai_prompt_log</span>
+          <div class="subtle-well">
+            <div style="font-weight:700;margin-bottom:4px">Context Suggestion</div>
+            <div class="sec">Truffle Fries are 86'd on Grill. Suggest Roasted Fingerlings (+4.2% GP) to FOH servers.</div>
+          </div>
+          <div class="subtle-well mono" style="font-size:12px">
+            ai_prompt_log tokens today: 0 / 50,000<br/>
+            Deterministic core works 100% with AI OFF.
+          </div>
+        </aside>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Cmd/Ctrl+K Command Palette Modal -->
+  <div class="modal-backdrop" id="cmdBackdrop" role="dialog" aria-modal="true" aria-label="Global Command Palette">
+    <div class="cmd-modal">
+      <input type="text" id="cmdInput" class="cmd-input" placeholder="Jump to screen, check, device, or action… (↑/↓ Enter Esc)" autocomplete="off" />
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
+
+  <script>
+    /* =====================================================================
+       STATE & DATA (100% In-Memory Offline Validation)
+       ===================================================================== */
+    const MENU_ITEMS = [
+      { id: 'm1', name: 'Smash Burger', priceCents: 1650, seat: 1, allergens: 'Gluten, Dairy', is86: false },
+      { id: 'm2', name: 'Ribeye 14oz', priceCents: 4400, seat: 2, allergens: 'None', is86: false },
+      { id: 'm3', name: 'Crispy Calamari', priceCents: 1400, seat: 2, allergens: 'Shellfish', is86: false },
+      { id: 'm4', name: 'Pan Salmon', priceCents: 2800, seat: 1, allergens: 'Fish', is86: false },
+      { id: 'm5', name: 'Truffle Fries', priceCents: 950, seat: 1, allergens: 'Dairy', is86: true },
+      { id: 'm6', name: 'House Lemonade', priceCents: 450, seat: 2, allergens: 'None', is86: false }
+    ];
+
+    let cart = [
+      { id: 'm1', name: 'Smash Burger', priceCents: 1650, qty: 1, seat: 1, mod: 'Med Rare, No Onion' },
+      { id: 'm3', name: 'Crispy Calamari', priceCents: 1400, qty: 1, seat: 2, mod: 'Extra Lemon' }
+    ];
+
+    let isSeatPreview = false;
+    let isOffline = false;
+    let offlineQueueCount = 0;
+    let hwMode = 'confirmed';
+    let tenderSelection = 'exact';
+    let hhItems = [{ name: 'Smash Burger', priceCents: 1650 }];
+
+    const INITIAL_KDS = [
+      { id: 'K-1042', label: 'DINE-IN · T-14', seconds: 258, items: ['2× Smash Burger', '1× Crispy Calamari'], mods: ['MED RARE · NO ONION'], allergy: '' },
+      { id: 'K-1043', label: 'TAKEOUT · #882', seconds: 702, items: ['1× Ribeye 14oz', '2× Caesar Salad'], mods: ['COURSE 1 FIRED'], allergy: 'ALLERGY: SHELLFISH' },
+      { id: 'K-1044', label: 'BAR · TAB-09', seconds: 965, items: ['1× Pan Salmon', '1× Smash Burger'], mods: ['EXTRA CRISPY'], allergy: '' }
+    ];
+
+    let kdsTickets = JSON.parse(JSON.stringify(INITIAL_KDS));
+    let kdsRecall = []; // { ticket, remainingSec }
+
+    const COMMANDS = [
+      { label: 'Go to POS Checkout (M02)', cat: 'Navigate', run: () => setScreen('pos') },
+      { label: 'Go to KDS OLED Station (M03)', cat: 'Navigate', run: () => setScreen('kds') },
+      { label: 'Go to Admin & Centralized Device Directory (M17)', cat: 'Navigate', run: () => setScreen('admin') },
+      { label: 'Go to Dedicated Handheld Tableside (M02-HH)', cat: 'Navigate', run: () => setScreen('handheld') },
+      { label: 'Go to R04 Cloud Bridge Status (M22)', cat: 'Navigate', run: () => setScreen('cloud') },
+      { label: 'Theme: Switch to Dark Workstation', cat: 'Theme', run: () => setTheme('dark') },
+      { label: 'Theme: Switch to Light Daylight', cat: 'Theme', run: () => setTheme('light') },
+      { label: 'Theme: Switch to KDS High-Contrast OLED', cat: 'Theme', run: () => setTheme('kds_high_contrast') },
+      { label: 'POS: Toggle Manual Cash Drawer Fallback (!kicked)', cat: 'Hardware', run: () => { setScreen('pos'); setHwMode('manual_fallback'); } },
+      { label: 'Cloud: Simulate 402 SAAS_GRANT_EXPIRED', cat: 'R04 Bridge', run: () => { setScreen('cloud'); setGrantState('expired'); } },
+      { label: 'Toggle Right AI Drawer (Chef\'s Intelligence)', cat: 'Shell', run: () => toggleAiDrawer() }
+    ];
+
+    let cmdFiltered = COMMANDS.slice();
+    let cmdIdx = 0;
+
+    function fmtCents(c) { return '$' + (c / 100).toFixed(2); }
+    function fmtTimer(s) {
+      const m = String(Math.floor(s / 60)).padStart(2, '0');
+      const sec = String(s % 60).padStart(2, '0');
+      return `${m}:${sec}`;
+    }
+
+    function setTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      document.querySelectorAll('[data-theme-btn]').forEach(b => {
+        b.classList.toggle('btn-active-pill', b.dataset.themeBtn === theme);
+      });
+    }
+
+    function setViewport(vp) {
+      document.getElementById('deviceFrame').setAttribute('data-viewport', vp);
+      document.querySelectorAll('[data-vp-btn]').forEach(b => {
+        b.classList.toggle('btn-active-pill', b.dataset.vpBtn === vp);
+      });
+    }
+
+    function setScreen(scr) {
+      document.getElementById('appShell').setAttribute('data-screen', scr);
+      document.querySelectorAll('.screen-pane').forEach(p => p.classList.remove('active'));
+      document.getElementById('screen-' + scr).classList.add('active');
+      document.querySelectorAll('[data-screen-tab]').forEach(b => {
+        b.classList.toggle('btn-active-pill', b.dataset.screenTab === scr);
+      });
+      document.querySelectorAll('[data-rail]').forEach(b => {
+        b.classList.toggle('active', b.dataset.rail === scr);
+      });
+      if (scr === 'kds') setTheme('kds_high_contrast');
+    }
+
+    function toggleRail() {
+      const rail = document.getElementById('iconRail');
+      rail.classList.toggle('expanded');
+      document.getElementById('railWidthReadout').textContent = rail.classList.contains('expanded') ? 'Rail: 240dp' : 'Rail: 64dp';
+    }
+
+    function toggleAiDrawer() {
+      const d = document.getElementById('aiDrawer');
+      const open = d.classList.toggle('open');
+      document.getElementById('aiToggleBtn').textContent = open ? 'AI Drawer: ON (Flagged)' : 'AI Drawer: OFF';
+    }
+
+    /* 6-State Button Helper */
+    function runSixStateDemo(btn, _doneLabel) {
+      if (btn.getAttribute('data-state') === 'loading') return;
+      btn.setAttribute('data-state', 'loading');
+      setTimeout(() => {
+        btn.setAttribute('data-state', 'success');
+        setTimeout(() => btn.removeAttribute('data-state'), 750);
+      }, 450);
+    }
+
+    /* =====================================================================
+       POS CHECKOUT LOGIC
+       ===================================================================== */
+    function renderPos() {
+      const grid = document.getElementById('posMenuGrid');
+      grid.innerHTML = MENU_ITEMS.map(item => `
+        <button class="menu-tile" ${item.is86 ? 'disabled' : ''} onclick="addPosItem('${item.id}')">
+          <div style="font-weight:700;font-size:15px">${item.name}</div>
+          <div class="between">
+            <span class="mono" style="font-weight:700">${fmtCents(item.priceCents)}</span>
+            ${item.is86
+              ? '<span class="chip chip-danger">86\'d</span>'
+              : `<span class="muted" style="font-size:11px">S${item.seat} · ${item.allergens}</span>`}
+          </div>
+        </button>
+      `).join('');
+
+      const visibleLines = isSeatPreview ? cart.filter(l => l.seat === 2) : cart;
+      const linesEl = document.getElementById('ticketLines');
+      linesEl.innerHTML = visibleLines.length
+        ? visibleLines.map(l => `
+            <div class="ticket-line">
+              <div>
+                <div style="font-weight:700">S${l.seat} · ${l.qty}× ${l.name}</div>
+                ${l.mod ? `<div class="muted">${l.mod}</div>` : ''}
+              </div>
+              <span class="mono" style="font-weight:700">${fmtCents(l.priceCents * l.qty)}</span>
+            </div>
+          `).join('')
+        : '<div class="subtle-well muted">No items in view — tap a menu tile or Show All Seats.</div>';
+
+      const sub = cart.reduce((acc, l) => acc + l.priceCents * l.qty, 0);
+      const tax = Math.round(sub * 0.08);
+      const total = sub + tax;
+
+      document.getElementById('posSubtotal').textContent = fmtCents(sub);
+      document.getElementById('posTax').textContent = fmtCents(tax);
+      document.getElementById('posTotal').textContent = fmtCents(total);
+      document.getElementById('settleBtnText').textContent = `Settle Whole Check (${fmtCents(total)})`;
+      document.getElementById('seatPreviewBanner').style.display = isSeatPreview ? 'flex' : 'none';
+      document.getElementById('seatCountPill').textContent = isSeatPreview ? 'Seat 2 Preview' : 'All Seats (2)';
+      document.getElementById('seatPreviewToggle').textContent = isSeatPreview ? 'Seat Preview: ON' : 'Seat Preview: OFF';
+
+      const tendered = tenderSelection === 'exact' ? total : tenderSelection;
+      document.getElementById('tenderedLabel').textContent = tenderSelection === 'exact' ? 'Exact (' + fmtCents(total) + ')' : fmtCents(tendered);
+      document.getElementById('changeDueLabel').textContent = fmtCents(Math.max(0, tendered - total));
+
+      const cardBtn = document.getElementById('cardPayBtn');
+      cardBtn.disabled = isOffline;
+      cardBtn.querySelector('.btn-label').textContent = isOffline
+        ? 'Card Disabled Offline (CARD_OFFLINE_REJECTED)'
+        : 'Card Reader (Stripe Terminal Phase 3)';
+    }
+
+    function addPosItem(id) {
+      const m = MENU_ITEMS.find(x => x.id === id);
+      if (!m || m.is86) return;
+      const existing = cart.find(c => c.id === id);
+      if (existing) existing.qty += 1;
+      else cart.push({ id: m.id, name: m.name, priceCents: m.priceCents, qty: 1, seat: m.seat, mod: '' });
+      renderPos();
+    }
+
+    function toggleSeatPreview() { isSeatPreview = !isSeatPreview; renderPos(); }
+
+    function toggleOfflineMode() {
+      isOffline = !isOffline;
+      document.getElementById('offlineToggle').textContent = isOffline ? 'Network: OFFLINE' : 'Network: Online';
+      const badge = document.getElementById('offlineBadge');
+      if (isOffline) {
+        badge.style.display = 'inline-flex';
+        badge.className = 'chip chip-warning mono';
+        badge.textContent = `Offline Mode — Local Queue Active (${offlineQueueCount} pending)`;
+      } else {
+        badge.style.display = 'none';
+      }
+      renderPos();
+    }
+
+    function setHwMode(mode) {
+      hwMode = mode;
+      document.querySelectorAll('[data-hw-mode]').forEach(b => {
+        b.classList.toggle('btn-active-pill', b.dataset.hwMode === mode);
+      });
+      const tel = document.getElementById('posTelemetry');
+      if (mode === 'confirmed') tel.textContent = 'Printer 192.168.1.50:9100 READY · RJ12 Pin 2 (1B 70 00 19 FA)';
+      if (mode === 'manual_fallback') tel.textContent = 'Printer :9100 UNREACHABLE → Will trigger Manual Cash Drawer Fallback (!kicked)';
+      if (mode === 'uncertain') tel.textContent = 'Printer :9100 TIMEOUT AFTER WRITE → Will trigger Uncertain Send (Auto Re-Kick Blocked)';
+    }
+
+    function selectTender(val) { tenderSelection = val; renderPos(); }
+
+    function attemptCardPay() {
+      const box = document.getElementById('posResultBox');
+      box.style.display = 'block';
+      box.innerHTML = `<div class="banner banner-info"><span>Stripe Terminal SDK (WisePOS E / S700) activates in Phase 3 Stage 3.3 (SAQ-A, zero PAN/CVV).</span></div>`;
+    }
+
+    function settleCash() {
+      const btn = document.getElementById('settleCashBtn');
+      if (btn.getAttribute('data-state') === 'loading') return;
+      btn.setAttribute('data-state', 'loading');
+
+      const sub = cart.reduce((acc, l) => acc + l.priceCents * l.qty, 0);
+      const total = sub + Math.round(sub * 0.08);
+      const tendered = tenderSelection === 'exact' ? total : tenderSelection;
+      const change = Math.max(0, tendered - total);
+
+      setTimeout(() => {
+        btn.setAttribute('data-state', 'success');
+        if (isOffline) {
+          offlineQueueCount += 1;
+          document.getElementById('offlineBadge').textContent = `Offline Mode — Local Queue Active (${offlineQueueCount} pending)`;
+        }
+        const syncPill = isOffline
+          ? '<span class="chip chip-warning">Pending Local Sync (delta-uuid)</span>'
+          : '<span class="chip chip-success">Committed LocalStore SHA-256</span>';
+
+        const box = document.getElementById('posResultBox');
+        box.style.display = 'block';
+
+        if (hwMode === 'confirmed') {
+          box.innerHTML = `
+            <div class="banner banner-success">
+              <span>✓ CHECK PAID (${fmtCents(total)}) · Change ${fmtCents(change)} · Drawer Kicked (:9100 ACK)</span>
+              ${syncPill}
+            </div>`;
+        } else if (hwMode === 'manual_fallback') {
+          box.innerHTML = `
+            <div class="card" style="border:2px solid var(--status-warning);padding:12px">
+              <div class="banner banner-warning" style="margin-bottom:8px">
+                <span>⚠ CHECK PAID (${fmtCents(total)}) — MANUAL CASH DRAWER FALLBACK</span>
+              </div>
+              <div class="sec" style="margin-bottom:8px">Sale settled (#CHK-1042) · Change Due: <strong class="mono">${fmtCents(change)}</strong>. Printer :9100 unreachable — open drawer manually with key.</div>
+              <div class="row" style="margin-bottom:8px">
+                <span class="chip mono">drawer_kick_status=manual_fallback</span>
+                ${syncPill}
+              </div>
+              <div class="row">
+                <button class="btn btn-compact btn-primary" onclick="document.getElementById('posResultBox').style.display='none'">Drawer Opened Manually (Confirm)</button>
+                <button class="btn btn-compact btn-outline" onclick="setHwMode('confirmed');settleCash()">Retry Printer</button>
+              </div>
+            </div>`;
+        } else {
+          box.innerHTML = `
+            <div class="card" style="border:2px solid var(--status-danger);padding:12px">
+              <div class="banner banner-danger" style="margin-bottom:8px">
+                <span>⚠ UNCERTAIN SEND — VERIFY HARDWARE (Auto Re-Kick Blocked)</span>
+              </div>
+              <div class="sec" style="margin-bottom:8px">Timeout after TCP :9100 write. Automatic drawer re-kick is locked to prevent double-kick.</div>
+              <div class="row">
+                <button class="btn btn-compact btn-primary" onclick="document.getElementById('posResultBox').style.display='none'">Drawer Opened (Confirm)</button>
+                <button class="btn btn-compact" disabled>Auto Re-Kick Blocked</button>
+              </div>
+            </div>`;
+        }
+        setTimeout(() => btn.removeAttribute('data-state'), 750);
+      }, 420);
+    }
+
+    /* =====================================================================
+       KDS STATION LOGIC (Aging Tiers + 64dp Bump + 60s Undo Recall)
+       ===================================================================== */
+    function renderKds() {
+      const grid = document.getElementById('kdsGrid');
+      if (!kdsTickets.length) {
+        grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;padding:36px"><strong style="font-size:20px">ALL CLEAR — 0 ACTIVE TICKETS ON GRILL</strong><div class="muted" style="margin-top:6px">Use Recall Tray below (within 60s) or click Reset Demo Tickets.</div></div>`;
+      } else {
+        grid.innerHTML = kdsTickets.map((t, idx) => {
+          const tier = t.seconds >= 900 ? 'crit' : t.seconds >= 480 ? 'warn' : 'onpace';
+          const cls = tier === 'crit' ? 'kds-age-crit' : tier === 'warn' ? 'kds-age-warn' : 'kds-age-onpace';
+          const btnCls = tier === 'crit' ? 'btn-danger' : tier === 'warn' ? 'btn-warning' : 'btn-success';
+          const tierName = tier === 'crit' ? 'CRITICAL ≥15m' : tier === 'warn' ? 'WARNING 8–14m' : 'ON PACE <8m';
+          return `
+            <article class="kds-card ${tier === 'crit' ? 'critical' : ''}">
+              <div class="kds-card-head ${cls}">
+                <span>[${idx + 1}] ${t.label}</span>
+                <span class="mono">${fmtTimer(t.seconds)} · ${tierName}</span>
+              </div>
+              <div class="kds-card-body">
+                ${t.items.map(it => `<div style="font-size:18px;font-weight:700">${it}</div>`).join('')}
+                ${t.mods.map(m => `<div class="kds-mod">★ ${m}</div>`).join('')}
+                ${t.allergy ? `<div class="kds-allergy">⚠ ${t.allergy}</div>` : ''}
+              </div>
+              <div style="padding:12px">
+                <button class="btn btn-kds ${btnCls}" onclick="bumpTicket('${t.id}', this)">
+                  <span class="btn-label">BUMP TICKET [${idx + 1}]</span>
+                  <span class="btn-overlay btn-overlay-loading"><span class="spinner"></span></span>
+                  <span class="btn-overlay btn-overlay-success">✓ BUMPED</span>
+                </button>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      const tray = document.getElementById('kdsRecallTray');
+      if (!kdsRecall.length) {
+        tray.innerHTML = '<span class="muted">60s Recall Tray empty — bump any ticket to test undo</span>';
+      } else {
+        tray.innerHTML = kdsRecall.map(r => `
+          <button class="btn btn-compact btn-warning mono" onclick="recallTicket('${r.ticket.id}')">
+            ↩ Recall ${r.ticket.id} (${r.remainingSec}s left)
+          </button>
+        `).join('');
+      }
+    }
+
+    function bumpTicket(id, btn) {
+      if (btn && btn.getAttribute('data-state') === 'loading') return;
+      if (btn) btn.setAttribute('data-state', 'loading');
+      setTimeout(() => {
+        const idx = kdsTickets.findIndex(t => t.id === id);
+        if (idx >= 0) {
+          const [removed] = kdsTickets.splice(idx, 1);
+          kdsRecall.unshift({ ticket: removed, remainingSec: 60 });
+          if (kdsRecall.length > 5) kdsRecall.pop();
+        }
+        renderKds();
+      }, 260);
+    }
+
+    function recallTicket(id) {
+      const idx = id ? kdsRecall.findIndex(r => r.ticket.id === id) : 0;
+      if (idx < 0 || !kdsRecall[idx]) return;
+      const [entry] = kdsRecall.splice(idx, 1);
+      kdsTickets.unshift(entry.ticket);
+      renderKds();
+    }
+
+    function resetKdsTickets() {
+      kdsTickets = JSON.parse(JSON.stringify(INITIAL_KDS));
+      kdsRecall = [];
+      document.getElementById('courseHoldBanner').style.display = 'flex';
+      renderKds();
+    }
+
+    function fireHeldCourse() {
+      const btn = document.getElementById('fireCourseBtn');
+      runSixStateDemo(btn, 'Fired');
+      setTimeout(() => { document.getElementById('courseHoldBanner').style.display = 'none'; }, 780);
+    }
+
+    setInterval(() => {
+      kdsTickets.forEach(t => { t.seconds += 1; });
+      kdsRecall.forEach(r => { r.remainingSec -= 1; });
+      kdsRecall = kdsRecall.filter(r => r.remainingSec > 0);
+      if (document.getElementById('screen-kds').classList.contains('active')) renderKds();
+    }, 1000);
+
+    /* =====================================================================
+       HANDHELD & CLOUD BRIDGE LOGIC
+       ===================================================================== */
+    function hhAddItem(name, priceCents) {
+      hhItems.push({ name, priceCents });
+      const tot = hhItems.reduce((a, b) => a + b.priceCents, 0);
+      document.getElementById('hhBagTotal').textContent = `${fmtCents(tot)} (${hhItems.length} items)`;
+    }
+
+    function hhSendKitchen(btn) {
+      runSixStateDemo(btn, 'Sent');
+      setTimeout(() => {
+        document.getElementById('hhOutboxChip').textContent = 'Sent · Idempotency ios-UUID OK';
+      }, 500);
+    }
+
+    function setGrantState(state) {
+      const expired = state === 'expired';
+      document.querySelectorAll('[data-grant-btn]').forEach(b => {
+        b.classList.toggle('btn-active-pill', b.dataset.grantBtn === state);
+      });
+      document.getElementById('grantExpiredBanner').style.display = expired ? 'flex' : 'none';
+      document.getElementById('grantActiveBanner').style.display = expired ? 'none' : 'flex';
+      document.getElementById('grantStateMono').textContent = expired ? '402 SAAS_GRANT_EXPIRED (grace elapsed)' : 'ACTIVE (grace: 604800s)';
+
+      const chips = ['pipeSyncChip', 'pipeSnapChip', 'pipeRelayChip'];
+      chips.forEach((cid, i) => {
+        const el = document.getElementById(cid);
+        if (expired) {
+          el.className = 'chip chip-warning';
+          el.textContent = '402 Paused (Cloud Only)';
+        } else {
+          el.className = 'chip chip-success';
+          el.textContent = ['200 Dedup OK', 'Applied', 'Bearer Verified'][i];
+        }
+      });
+    }
+
+    /* =====================================================================
+       GLOBAL COMMAND PALETTE (Cmd/Ctrl+K) + KDS HOTKEYS
+       ===================================================================== */
+    function openCmdPalette() {
+      document.getElementById('cmdBackdrop').classList.add('open');
+      const inp = document.getElementById('cmdInput');
+      inp.value = '';
+      filterCommands('');
+      inp.focus();
+    }
+
+    function closeCmdPalette() {
+      document.getElementById('cmdBackdrop').classList.remove('open');
+    }
+
+    function filterCommands(q) {
+      const term = q.trim().toLowerCase();
+      cmdFiltered = COMMANDS.filter(c => c.label.toLowerCase().includes(term) || c.cat.toLowerCase().includes(term));
+      cmdIdx = 0;
+      renderCommands();
+    }
+
+    function renderCommands() {
+      const list = document.getElementById('cmdList');
+      list.innerHTML = cmdFiltered.length
+        ? cmdFiltered.map((c, i) => `
+            <button class="cmd-item ${i === cmdIdx ? 'selected' : ''}" onclick="execCmd(${i})">
+              <span>${c.label}</span>
+              <span class="chip">${c.cat}</span>
+            </button>
+          `).join('')
+        : '<div class="muted" style="padding:12px">No matching commands</div>';
+    }
+
+    function execCmd(i) {
+      if (cmdFiltered[i]) {
+        closeCmdPalette();
+        cmdFiltered[i].run();
+      }
+    }
+
+    document.getElementById('cmdInput').addEventListener('input', e => filterCommands(e.target.value));
+    document.getElementById('cmdBackdrop').addEventListener('click', e => {
+      if (e.target.id === 'cmdBackdrop') closeCmdPalette();
+    });
+
+    document.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCmdPalette();
+        return;
+      }
+      const cmdOpen = document.getElementById('cmdBackdrop').classList.contains('open');
+      if (cmdOpen) {
+        if (e.key === 'Escape') { e.preventDefault(); closeCmdPalette(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); cmdIdx = Math.min(cmdFiltered.length - 1, cmdIdx + 1); renderCommands(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); cmdIdx = Math.max(0, cmdIdx - 1); renderCommands(); }
+        else if (e.key === 'Enter') { e.preventDefault(); execCmd(cmdIdx); }
+        return;
+      }
+      if (document.getElementById('screen-kds').classList.contains('active')) {
+        if (e.key.toLowerCase() === 'r') { e.preventDefault(); recallTicket(); }
+        else if (e.key === ' ' && kdsTickets[0]) { e.preventDefault(); bumpTicket(kdsTickets[0].id); }
+        else if (['1', '2', '3', '4'].includes(e.key)) {
+          const idx = Number(e.key) - 1;
+          if (kdsTickets[idx]) bumpTicket(kdsTickets[idx].id);
+        }
+      }
+    });
+
+    // Initial hydrate
+    renderPos();
+    renderKds();
+  </script>
+</body>
+</html>

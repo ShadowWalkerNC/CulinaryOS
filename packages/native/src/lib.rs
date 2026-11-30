@@ -160,5 +160,7 @@ mod tests {
 }
 pub mod cloud_bridge;
 pub mod local_store;
+pub mod payment_session;
+mod pin_verifier;
 pub mod site;
 pub mod standalone;

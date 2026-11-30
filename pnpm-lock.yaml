@@ -247,9 +247,6 @@ importers:
       '@culinaryos/auth':
         specifier: workspace:*
         version: link:../../packages/auth
-      '@culinaryos/db':
-        specifier: workspace:*
-        version: link:../../packages/db
       '@culinaryos/shared':
         specifier: workspace:*
         version: link:../../packages/shared
