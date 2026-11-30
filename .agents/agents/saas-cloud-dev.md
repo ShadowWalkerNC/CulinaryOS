@@ -6,6 +6,7 @@ skills:
   - culinaryos-r04-split
   - accidental-data-loss-prevention
   - mcp-dispatch
+  - typesafe-ai
 owned_paths:
   - apps/web/**
   - apps/marketing/**

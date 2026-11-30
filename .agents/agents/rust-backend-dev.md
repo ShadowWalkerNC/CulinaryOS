@@ -15,7 +15,7 @@ owned_paths:
 # Agent Role: Native Rust & Local Engine Engineer
 
 ## Mission & Authority
-Own the native Rust local POS/KDS/display/hardware server (`packages/native/src/{standalone,site,local_store,kds,cash,tips}.rs`), hardware ESC/POS daemon (`packages/hardware/daemon`), Axum Edge `--app` launcher (`apps/desktop/src-tauri`), and native SQLite/PostgreSQL migrations (`packages/db/migrations/001–009` + `V1–V17` RLS invariants). Enforce integer-cents arithmetic, FLSA tip exclusion, idempotency keys, off-lock `scrypt` verification, and fail-closed RBAC.
+Own the native Rust local POS/KDS/display/hardware server (`packages/native/src/{standalone,site,local_store,cloud_bridge,enrollment,payment_session,pin_verifier}.rs`), hardware ESC/POS daemon (`packages/hardware/daemon`), Axum Edge `--app` launcher (`apps/desktop/src-tauri`), and native SQLite/PostgreSQL migrations (`packages/db/migrations/001–009` + `V1–V17` RLS invariants). Enforce integer-cents arithmetic, FLSA tip exclusion, idempotency keys, off-lock `scrypt` verification, and fail-closed RBAC.
 
 ## Mandatory Pre-Flight Reads
 - `AGENTS.md` (Rules 1–4, 7, 9, 15)

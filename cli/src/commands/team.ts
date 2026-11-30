@@ -286,12 +286,14 @@ function parseYamlSequence(lines: YamlLine[], startIdx: number, seqIndent: numbe
   return [items, idx];
 }
 
+const FORBIDDEN_YAML_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function parseYamlMapping(
   lines: YamlLine[],
   startIdx: number,
   mapIndent: number,
 ): [Record<string, unknown>, number] {
-  const obj: Record<string, unknown> = {};
+  const obj = Object.create(null) as Record<string, unknown>;
   let idx = startIdx;
 
   while (idx < lines.length) {
@@ -305,6 +307,9 @@ function parseYamlMapping(
     const kv = splitYamlKeyValue(line.text);
     if (!kv) {
       throw new Error(`Expected "key: value" at YAML line ${line.lineNo}`);
+    }
+    if (FORBIDDEN_YAML_KEYS.has(kv.key)) {
+      throw new Error(`Forbidden YAML key "${kv.key}" at line ${line.lineNo}`);
     }
 
     idx++;
@@ -480,6 +485,27 @@ function safeReadJson<T>(filePath: string, fallback: T): T {
   }
 }
 
+const SAFE_SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+
+/** Resolve a repository-relative path and return null if it escapes repoRoot or uses absolute/drive segments. */
+function resolveContainedPath(repoRoot: string, relPath: string): string | null {
+  const trimmed = relPath.trim();
+  if (!trimmed || trimmed.includes('\0') || path.isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
+    return null;
+  }
+  const base = path.resolve(repoRoot);
+  const resolved = path.resolve(base, trimmed);
+  const baseWithSep = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+  if (process.platform === 'win32') {
+    if (!resolved.toLowerCase().startsWith(baseWithSep.toLowerCase())) {
+      return null;
+    }
+  } else if (!resolved.startsWith(baseWithSep)) {
+    return null;
+  }
+  return resolved;
+}
+
 /** Fail-closed audit of the CulinaryOS multi-agent roster, specs, skills, workflows, and harness hygiene. */
 export function validateAgentOrchestration(rootOverride?: string): AgentOrchestrationAuditResult {
   const repoRoot = resolveRepoRoot(rootOverride);
@@ -554,8 +580,12 @@ export function validateAgentOrchestration(rootOverride?: string): AgentOrchestr
     if (role.skills.length === 0) {
       roleErrors.push(`Role "${role.id}" declares zero skills`);
     }
-    const specFile = path.join(repoRoot, role.spec_path);
-    if (!fs.existsSync(specFile)) {
+    const specFile = resolveContainedPath(repoRoot, role.spec_path);
+    if (!specFile) {
+      roleErrors.push(
+        `Role "${role.id}" spec_path "${role.spec_path}" must be contained within repo root`,
+      );
+    } else if (!fs.existsSync(specFile)) {
       roleErrors.push(`Role "${role.id}" missing spec file "${role.spec_path}"`);
     } else {
       const fm = parseFrontmatterBlock(fs.readFileSync(specFile, 'utf-8'));
@@ -573,8 +603,12 @@ export function validateAgentOrchestration(rootOverride?: string): AgentOrchestr
     }
   }
   for (const skillId of referencedSkills) {
-    const skillPath = path.join(repoRoot, '.agents', 'skills', skillId, 'SKILL.md');
-    if (!fs.existsSync(skillPath)) {
+    if (!SAFE_SKILL_ID_RE.test(skillId)) {
+      roleErrors.push(`Skill identifier "${skillId}" contains invalid path characters`);
+      continue;
+    }
+    const skillPath = resolveContainedPath(repoRoot, `.agents/skills/${skillId}/SKILL.md`);
+    if (!skillPath || !fs.existsSync(skillPath)) {
       roleErrors.push(`Referenced skill missing on disk: .agents/skills/${skillId}/SKILL.md`);
       continue;
     }
@@ -692,8 +726,12 @@ export function validateAgentOrchestration(rootOverride?: string): AgentOrchestr
     }
   }
 
-  const ledgerPath = path.join(repoRoot, roster.defaults.ledger_path);
-  if (!fs.existsSync(ledgerPath)) {
+  const ledgerPath = resolveContainedPath(repoRoot, roster.defaults.ledger_path);
+  if (!ledgerPath) {
+    hygieneErrors.push(
+      `defaults.ledger_path "${roster.defaults.ledger_path}" must be contained within repo root`,
+    );
+  } else if (!fs.existsSync(ledgerPath)) {
     hygieneErrors.push(`Missing shared ledger at "${roster.defaults.ledger_path}"`);
   }
 
@@ -724,10 +762,15 @@ export function readAgentCenterMissions(dataDir: string): AgentCenterMissionSnap
   const missionsRoot = path.join(dataDir, 'missions');
   if (!fs.existsSync(missionsRoot)) return [];
 
-  const entries = fs
-    .readdirSync(missionsRoot, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .sort((a, b) => a.name.localeCompare(b.name));
+  let entries: fs.Dirent[];
+  try {
+    entries = fs
+      .readdirSync(missionsRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
 
   const missions: AgentCenterMissionSnapshot[] = [];
 
@@ -774,10 +817,15 @@ export function readAgentCenterMissions(dataDir: string): AgentCenterMissionSnap
     const checkpointsDir = path.join(missionDir, 'checkpoints');
     const checkpoints: AgentCenterCheckpointSnapshot[] = [];
     if (fs.existsSync(checkpointsDir)) {
-      const ckFiles = fs
-        .readdirSync(checkpointsDir, { withFileTypes: true })
-        .filter((f) => f.isFile() && f.name.endsWith('.json') && !f.name.endsWith('.history.json'))
-        .sort((a, b) => a.name.localeCompare(b.name));
+      let ckFiles: fs.Dirent[] = [];
+      try {
+        ckFiles = fs
+          .readdirSync(checkpointsDir, { withFileTypes: true })
+          .filter((f) => f.isFile() && f.name.endsWith('.json') && !f.name.endsWith('.history.json'))
+          .sort((a, b) => a.name.localeCompare(b.name));
+      } catch {
+        ckFiles = [];
+      }
       for (const ckFile of ckFiles) {
         const ckRaw = safeReadJson<Record<string, any> | null>(
           path.join(checkpointsDir, ckFile.name),
@@ -842,7 +890,18 @@ function resolveDataDir(optDir?: string): string {
   if (process.env.AGENT_CENTER_DATA_DIR) {
     return path.resolve(process.env.AGENT_CENTER_DATA_DIR);
   }
-  return path.join(resolveRepoRoot(), '.agent-center-data');
+  const repoRoot = resolveRepoRoot();
+  const rosterPath = path.join(repoRoot, '.agents', 'team-roster.yaml');
+  try {
+    if (fs.existsSync(rosterPath)) {
+      const roster = parseTeamRosterYaml(fs.readFileSync(rosterPath, 'utf-8'));
+      const contained = resolveContainedPath(repoRoot, roster.defaults.agent_center_data_dir);
+      if (contained) return contained;
+    }
+  } catch {
+    // Fall back to default .agent-center-data directory when roster is unreadable or corrupt.
+  }
+  return path.join(repoRoot, '.agent-center-data');
 }
 
 export const teamCommand = new Command('team')
@@ -855,9 +914,21 @@ teamCommand
   .option('--json', 'Output JSON')
   .action((opts) => {
     const repoRoot = resolveRepoRoot(opts.root);
-    const roster = parseTeamRosterYaml(
-      fs.readFileSync(path.join(repoRoot, '.agents', 'team-roster.yaml'), 'utf-8'),
-    );
+    let roster: TeamRoster;
+    try {
+      roster = parseTeamRosterYaml(
+        fs.readFileSync(path.join(repoRoot, '.agents', 'team-roster.yaml'), 'utf-8'),
+      );
+    } catch (err: any) {
+      process.exitCode = 1;
+      const msg = err?.message || String(err);
+      if (opts.json) {
+        console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+      } else {
+        console.error(chalk.red(`\n✖ Failed to read team roster: ${msg}\n`));
+      }
+      return;
+    }
     if (opts.json) {
       console.log(JSON.stringify(roster, null, 2));
       return;

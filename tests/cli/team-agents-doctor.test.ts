@@ -142,6 +142,40 @@ describe('Universal CLI: team orchestration & doctor agents', () => {
     }
   });
 
+  it('4b. Rejects __proto__ YAML keys and path traversal in spec_path or ledger_path', () => {
+    expect(() =>
+      parseTeamRosterYaml('schema_version: 1\nproject: CulinaryOS\n__proto__:\n  polluted: true\n'),
+    ).toThrow(/Forbidden YAML key/);
+
+    const traversalScenarios: Array<(root: string) => void> = [
+      (root) => {
+        const p = path.join(root, '.agents', 'team-roster.yaml');
+        const txt = fs
+          .readFileSync(p, 'utf-8')
+          .replace('spec_path: .agents/agents/planner.md', 'spec_path: ../../outside.md');
+        fs.writeFileSync(p, txt, 'utf-8');
+      },
+      (root) => {
+        const p = path.join(root, '.agents', 'team-roster.yaml');
+        const txt = fs
+          .readFileSync(p, 'utf-8')
+          .replace('ledger_path: docs/AI_SHARED_LEDGER.md', 'ledger_path: ../outside-ledger.md');
+        fs.writeFileSync(p, txt, 'utf-8');
+      },
+    ];
+
+    for (const mutate of traversalScenarios) {
+      const tmp = createTempOrchestrationRepo(mutate);
+      try {
+        const res = validateAgentOrchestration(tmp);
+        expect(res.ok).toBe(false);
+        expect(res.errors.some((e) => /contained within repo root/i.test(e))).toBe(true);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('5. Reads synthetic @culinaryos/agent-center mission, tasks, budget_summary, and checkpoints cleanly', () => {
     const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'cos-agent-center-read-'));
     try {
