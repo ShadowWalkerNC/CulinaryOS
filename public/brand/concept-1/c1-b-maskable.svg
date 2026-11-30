@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="CulinaryOS Concept 1 Version B maskable icon">
+  <title>CulinaryOS C1-B maskable — artwork inside the 80 percent safe zone</title>
+  <rect x="0" y="0" width="512" height="512" fill="#1A1A1A"/>
+  <g transform="translate(256 256) scale(0.78) translate(-256 -256)">
+    <path d="M 380.5 353.3 A 158 158 0 1 1 380.5 158.7" fill="none" stroke="#F9F6EF" stroke-width="64"/>
+    <path d="M 285.2 183.7 A 78 78 0 1 1 226.8 183.7" fill="none" stroke="#F59E0B" stroke-width="44"/>
+    <rect x="236" y="148" width="40" height="84" rx="20" fill="#F59E0B"/>
+  </g>
+</svg>

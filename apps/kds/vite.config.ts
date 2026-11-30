@@ -4,30 +4,37 @@ import path from 'path';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Pilot single-station serves this SPA nested at /kds/ (Rust spa_router).
+  // Base + manifest scope keep the service worker, manifest, and assets
+  // under /kds/ so root / never 404s on /sw.js. Dev serves at /kds/ too.
+  base: '/kds/',
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'robots.txt', 'apple-touch-icon.png'],
       manifest: {
+        id: '/kds/',
         name: 'CulinaryOS KDS',
         short_name: 'KDS',
         description: 'CulinaryOS Kitchen Display System',
-        theme_color: '#E63946',
-        background_color: '#0f0f0f',
+        theme_color: '#F59E0B',
+        background_color: '#1A1A1A',
         display: 'standalone',
         orientation: 'landscape',
-        start_url: '/',
+        start_url: '/kds/',
+        scope: '/kds/',
         icons: [
-          { src: '/icons/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icons/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          { src: 'icons/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'icons/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'icons/maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
           {
-            urlPattern: /^\/api\//,
+            urlPattern: /^\/v1\//,
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
