@@ -1187,6 +1187,35 @@ async fn add_order_line_item(
     )
 }
 
+fn record_ticket_timestamp(guard: &mut InnerState, ticket_id: &str, now_iso: &str) -> String {
+    if let Some(existing) = guard.ticket_timestamps.get(ticket_id) {
+        return existing.clone();
+    }
+    if guard.ticket_timestamps.len() >= 4096 {
+        let active_ids: BTreeSet<String> = guard
+            .store
+            .list_tickets(None)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        guard.ticket_timestamps.retain(|id, _| active_ids.contains(id));
+        if guard.ticket_timestamps.len() >= 4096 {
+            if let Some(oldest_key) = guard
+                .ticket_timestamps
+                .iter()
+                .min_by(|a, b| a.1.cmp(b.1))
+                .map(|(k, _)| k.clone())
+            {
+                guard.ticket_timestamps.remove(&oldest_key);
+            }
+        }
+    }
+    guard
+        .ticket_timestamps
+        .insert(ticket_id.to_owned(), now_iso.to_owned());
+    now_iso.to_owned()
+}
+
 async fn send_order(
     State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
@@ -1201,11 +1230,7 @@ async fn send_order(
     let ui_tickets: Vec<Value> = tickets
         .iter()
         .map(|t| {
-            let ts = guard
-                .ticket_timestamps
-                .entry(t.id.clone())
-                .or_insert_with(|| now_iso.clone())
-                .clone();
+            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
             serialize_ticket_for_ui(site_id, t, &ts)
         })
         .collect();
@@ -1231,11 +1256,7 @@ async fn list_tickets(
     let tickets: Vec<Value> = raw_tickets
         .iter()
         .map(|t| {
-            let ts = guard
-                .ticket_timestamps
-                .entry(t.id.clone())
-                .or_insert_with(|| now_iso.clone())
-                .clone();
+            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
             serialize_ticket_for_ui(site_id, t, &ts)
         })
         .collect();
@@ -1254,8 +1275,7 @@ async fn bump_ticket(
     let bumped = guard.store.bump_ticket(&id)?;
     let ts = guard
         .ticket_timestamps
-        .get(&bumped.id)
-        .cloned()
+        .remove(&bumped.id)
         .unwrap_or_else(utc_now_iso8601);
     ok(StatusCode::OK, serialize_ticket_for_ui(site_id, &bumped, &ts))
 }
@@ -2351,16 +2371,47 @@ async fn register_display_native_handler(
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     if guard.registered_displays.len() >= 256 {
-        guard.registered_displays.clear();
+        let paired_codes: BTreeSet<String> = guard
+            .store
+            .list_displays()
+            .into_iter()
+            .filter(|d| d.is_paired)
+            .map(|d| d.pairing_code)
+            .collect();
+        let victim = guard
+            .registered_displays
+            .iter()
+            .filter(|(_, v)| {
+                let code = v.get("pairingCode").and_then(Value::as_str).unwrap_or_default();
+                !paired_codes.contains(code)
+            })
+            .min_by(|a, b| {
+                let ta = a.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
+                let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
+                ta.cmp(tb)
+            })
+            .or_else(|| {
+                guard.registered_displays.iter().min_by(|a, b| {
+                    let ta = a.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
+                    let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
+                    ta.cmp(tb)
+                })
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(key) = victim {
+            guard.registered_displays.remove(&key);
+        }
     }
     let device_id = format!("disp-reg-{}", Uuid::new_v4().as_simple());
     let device_token = opaque_token("cos_disp_")?;
     let pairing_code = generate_six_digit_code();
-    let hardware_model = body
+    let hardware_model: String = body
         .as_ref()
         .and_then(|b| b.get("hardwareModel").and_then(Value::as_str))
         .unwrap_or("Local Display")
-        .to_owned();
+        .chars()
+        .take(128)
+        .collect();
     let record = json!({
         "deviceId": device_id,
         "deviceToken": device_token,
@@ -2447,11 +2498,7 @@ async fn display_projection_native_handler(
     let tickets: Vec<Value> = raw_tickets
         .iter()
         .map(|t| {
-            let ts = guard
-                .ticket_timestamps
-                .entry(t.id.clone())
-                .or_insert_with(|| now_iso.clone())
-                .clone();
+            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
             serialize_ticket_for_ui(site_id, t, &ts)
         })
         .collect();
@@ -6572,7 +6619,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("amber-shell-test.db");
         let svc = StandaloneService::open(&db_path, Uuid::from_u128(99), "test-secret".into()).unwrap();
-        let app = svc.router();
+        let app = svc.clone().router();
 
         // Complete setup so GET / serves STANDALONE_WORKSTATION_HTML
         let (s_setup, _) = test_request(
@@ -6630,20 +6677,35 @@ mod tests {
         assert_eq!(s_tix, StatusCode::OK);
         let tickets = tix_res["data"].as_array().unwrap();
         assert!(!tickets.is_empty());
+        let first_id = tickets[0]["id"].as_str().unwrap().to_string();
         let first_ts = tickets[0]["created_at"].as_str().unwrap();
         assert_ne!(first_ts, "2026-11-15T20:00:00Z");
         assert!(first_ts.ends_with('Z'));
+        assert!(svc.inner.lock().unwrap().ticket_timestamps.contains_key(&first_id));
 
-        // Local Display register, session, heartbeat, projection
+        let (s_bump, _) = test_request(
+            &app,
+            "POST",
+            &format!("/v1/kds/tickets/{first_id}/bump"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_bump, StatusCode::OK);
+        assert!(!svc.inner.lock().unwrap().ticket_timestamps.contains_key(&first_id));
+
+        // Local Display register (with hardwareModel > 128 chars cap), session, heartbeat, projection
+        let oversized_model = "X".repeat(200);
         let (s_reg, reg_res) = test_request(
             &app,
             "POST",
             "/v1/displays/register",
-            Some(json!({ "hardwareModel": "Wallboard Display" })),
+            Some(json!({ "hardwareModel": oversized_model })),
             None,
         )
         .await;
         assert_eq!(s_reg, StatusCode::OK);
+        assert_eq!(reg_res["data"]["hardwareModel"].as_str().unwrap().chars().count(), 128);
         let code = reg_res["data"]["pairingCode"].as_str().unwrap();
         let token = reg_res["data"]["deviceToken"].as_str().unwrap();
         assert_eq!(code.len(), 6);

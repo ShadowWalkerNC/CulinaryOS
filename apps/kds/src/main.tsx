@@ -6,7 +6,10 @@ import { Station } from './pages/Station';
 import './index.css';
 
 const routerBasename =
-  typeof window !== 'undefined' && window.location.pathname.startsWith('/kds') ? '/kds' : '/';
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/kds' || window.location.pathname.startsWith('/kds/'))
+    ? '/kds'
+    : '/';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

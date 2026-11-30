@@ -16,7 +16,10 @@ const queryClient = new QueryClient({
 });
 
 const routerBasename =
-  typeof window !== 'undefined' && window.location.pathname.startsWith('/kitchenkit') ? '/kitchenkit' : '/';
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/kitchenkit' || window.location.pathname.startsWith('/kitchenkit/'))
+    ? '/kitchenkit'
+    : '/';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

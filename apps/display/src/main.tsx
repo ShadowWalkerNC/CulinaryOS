@@ -26,7 +26,10 @@ import { CheeziesPromoView } from './views/cheezies/CheeziesPromoView';
 import './index.css';
 
 const routerBasename =
-  typeof window !== 'undefined' && window.location.pathname.startsWith('/display') ? '/display' : '/';
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/display' || window.location.pathname.startsWith('/display/'))
+    ? '/display'
+    : '/';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -150,15 +150,6 @@ export function AdminLoginView({ onSuccess, requiredRoleNotice }: AdminLoginView
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleLogin('1234')}
-          className="w-full min-h-[48px] rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-black uppercase tracking-wider transition-all active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-        >
-          Quick Unlock: Owner (1234)
-        </button>
-
         {/* Numeric Keypad: strict Apple HIG 48px touch targets */}
         <div className="grid grid-cols-3 gap-3 w-full">
           {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (

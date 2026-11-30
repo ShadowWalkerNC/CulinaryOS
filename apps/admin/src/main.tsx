@@ -6,7 +6,10 @@ import './index.css';
 import { App } from './App';
 
 const routerBasename =
-  typeof window !== 'undefined' && window.location.pathname.startsWith('/admin') ? '/admin' : '/';
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/'))
+    ? '/admin'
+    : '/';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
