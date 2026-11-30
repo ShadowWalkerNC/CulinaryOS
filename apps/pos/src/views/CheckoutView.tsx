@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useOrder, useSeatSplitProgress, useVerifyManagerPin, type SeatCashReceipt } from '../lib/queries';
 import { usePOSStore } from '../lib/store';
 import { useQueryClient } from '@tanstack/react-query';
@@ -87,6 +87,15 @@ export function CheckoutView() {
     order?.id ?? null,
     Boolean(order && order.status !== 'paid' && order.status !== 'voided')
   );
+
+  useEffect(() => {
+    setSelectedSeatFilter(null);
+    setSeatReceipt(null);
+    setShowSplitCancelModal(false);
+    setSplitCancelPin('');
+    setSplitCancelError(null);
+    setSplitCancelDone(null);
+  }, [order?.id]);
 
   if (!order) return null;
 
@@ -483,6 +492,9 @@ export function CheckoutView() {
 
   function handleCloseCheckout() {
     setDrawerFeedback(null);
+    setSeatReceipt(null);
+    setSplitCancelDone(null);
+    setSelectedSeatFilter(null);
     setActiveOrder(null);
     setView('tables');
   }

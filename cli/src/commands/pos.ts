@@ -305,9 +305,9 @@ posCommand
 // 15. Settle One Seat in Cash via Server Seat-Split Plan (Phase 3.1)
 posCommand
   .command('settle-seat <orderId> <seat> <tenderedCents>')
-  .description('Settle a single seat in cash against the authoritative server split plan')
+  .description('Settle a single seat in cash against the authoritative server split plan (requires CULINARY_API_KEY session)')
   .option('--revision <rev>', 'Pinned order revision (auto-fetched if omitted)')
-  .option('--op-id <id>', 'Idempotency key (generated when omitted)')
+  .option('--operation-id <id>', 'Idempotency key (generated when omitted)')
   .option('--tenant <id>', 'Tenant ID')
   .action(async (orderId, seat, tenderedCents, opts) => {
     try {
@@ -320,7 +320,7 @@ posCommand
         throw new Error('Could not resolve orderRevision');
       }
       const res: any = await apiPost(`/v1/orders/${encodeURIComponent(orderId)}/seat-split/settle-cash`, {
-        operationId: operationId(opts.opId),
+        operationId: operationId(opts.operationId),
         orderRevision: revision,
         seat: integerArgument(seat),
         tenderedCents: integerArgument(tenderedCents),
@@ -336,10 +336,10 @@ posCommand
 // 16. Cancel Partial Seat Split with Manager PIN (Phase 3.1)
 posCommand
   .command('cancel-split <orderId> <reason>')
-  .description('Cancel an unfinished partial seat split with manager PIN')
+  .description('Cancel an unfinished partial seat split with manager PIN (requires CULINARY_API_KEY session)')
   .requiredOption('--pin <managerPin>', 'Manager or owner authorization PIN')
   .option('--revision <rev>', 'Pinned order revision (auto-fetched if omitted)')
-  .option('--op-id <id>', 'Idempotency key (generated when omitted)')
+  .option('--operation-id <id>', 'Idempotency key (generated when omitted)')
   .option('--tenant <id>', 'Tenant ID')
   .action(async (orderId, reason, opts) => {
     try {
@@ -352,7 +352,7 @@ posCommand
         throw new Error('Could not resolve orderRevision');
       }
       const res: any = await apiPost(`/v1/orders/${encodeURIComponent(orderId)}/seat-split/cancel`, {
-        operationId: operationId(opts.opId),
+        operationId: operationId(opts.operationId),
         orderRevision: revision,
         managerPin: String(opts.pin),
         reason,
