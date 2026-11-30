@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="CulinaryOS Concept 1 Version A primary mark">
+  <title>CulinaryOS C1-A — Clean Balance (primary)</title>
+  <!-- Plate + C + Power. Charcoal #1A1A1A / Cream #F9F6EF / Amber #F59E0B -->
+  <!-- Outer C ring -->
+  <path d="M 389.9 360.7 A 170 170 0 1 1 389.9 151.3" fill="none" stroke="#1A1A1A" stroke-width="72"/>
+  <!-- Inner C ring -->
+  <path d="M 334.8 317.6 A 100 100 0 1 1 334.8 194.4" fill="none" stroke="#F9F6EF" stroke-width="40"/>
+  <!-- Power ring -->
+  <path d="M 274 211.5 A 48 48 0 1 1 238 211.5" fill="none" stroke="#F59E0B" stroke-width="30"/>
+  <!-- Power bar -->
+  <rect x="243" y="166" width="26" height="58" rx="13" fill="#1A1A1A"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="CulinaryOS Concept 1 Version B app icon">
+  <title>CulinaryOS C1-B — Bold App (PWA and device icon master)</title>
+  <!-- Full-bleed Charcoal #1A1A1A tile: safe for any-maskable crops -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#1A1A1A"/>
+  <!-- C ring -->
+  <path d="M 380.5 353.3 A 158 158 0 1 1 380.5 158.7" fill="none" stroke="#F9F6EF" stroke-width="64"/>
+  <!-- Power ring -->
+  <path d="M 285.2 183.7 A 78 78 0 1 1 226.8 183.7" fill="none" stroke="#F59E0B" stroke-width="44"/>
+  <!-- Power bar -->
+  <rect x="236" y="148" width="40" height="84" rx="20" fill="#F59E0B"/>
+</svg>

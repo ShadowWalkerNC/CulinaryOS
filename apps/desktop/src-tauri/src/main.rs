@@ -306,7 +306,6 @@ async fn main() {
 
         let shared_apps_dir = Arc::new(apps_dir.clone());
         let shared_dir_assets = Arc::clone(&shared_apps_dir);
-        let shared_dir_files = Arc::clone(&shared_apps_dir);
 
         main_router = main_router
             .route(
@@ -334,21 +333,17 @@ async fn main() {
             )
             .route(
                 "/registerSW.js",
-                axum::routing::get(move || {
-                    let root = Arc::clone(&shared_dir_files);
-                    async move {
-                        let p = root.join("pos").join("dist").join("registerSW.js");
-                        if let Ok(bytes) = std::fs::read(&p) {
-                            (
-                                axum::http::StatusCode::OK,
-                                [(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-                                bytes,
-                            )
-                                .into_response()
-                        } else {
-                            axum::http::StatusCode::NOT_FOUND.into_response()
-                        }
-                    }
+                axum::routing::get(|| async {
+                    // Retired 2026-11-30: POS/KDS now self-host their service
+                    // workers under /pos/ and /kds/ (vite base + manifest scope).
+                    // A root-scope worker must never register from here; fail
+                    // closed with 410 Gone so stale builds skip SW silently.
+                    (
+                        axum::http::StatusCode::GONE,
+                        [(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+                        "/* CulinaryOS: root service worker retired; see /pos/ and /kds/ scopes. */",
+                    )
+                        .into_response()
                 }),
             );
 
