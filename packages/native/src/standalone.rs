@@ -5,27 +5,29 @@ use crate::{
     },
     local_store::{
         calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, KitchenTicket, LocalStore,
-        LocalStoreError, OrderRecord, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
+        LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
         TalentJobRecord, TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
         WebhookEndpointRecord, WebhookEventRecord,
     },
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
-    http::{header, HeaderValue, Method, Request, StatusCode, Uri},
+    extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -33,37 +35,77 @@ struct InnerState {
     store: LocalStore,
     cloud: CloudBridge,
     saas_signing_secret: String,
-    staff_pin_failures: u8,
-    staff_pin_retry_at: Option<std::time::Instant>,
+    pin_throttles: HashMap<String, PinThrottleState>,
+    sessions: HashMap<String, StandaloneSession>,
+}
+
+#[derive(Default)]
+struct PinThrottleState {
+    failures: u8,
+    level: u8,
+    retry_at: Option<Instant>,
+}
+
+struct StandaloneSession {
+    staff_id: Uuid,
+    role: StaffRole,
+    pin_digest: String,
+    issued_at: Instant,
+    expires_at: Instant,
 }
 
 impl InnerState {
-    fn authorize_staff_write(&mut self, pin: Option<&str>) -> Result<(), ApiError> {
-        let pin = pin.ok_or(ApiError::from(LocalStoreError::Forbidden("Owner PIN required")))?;
-        let now = std::time::Instant::now();
-        if let Some(retry_at) = self.staff_pin_retry_at {
-            if now < retry_at {
-                return Err(ApiError(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "PIN_RETRY_LIMIT",
-                    "Wait before trying another owner PIN".into(),
-                ));
+    fn authenticate_bearer_session(&mut self, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+        let token = headers.get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+            .map(|(_, token)| token)
+            .ok_or(LocalStoreError::Unauthorized)?;
+        let key = sha256_hex(token);
+        let session = self.sessions.get(&key).ok_or(LocalStoreError::Unauthorized)?;
+        if Instant::now() < session.expires_at {
+            if let Some(staff) = self.store.staff_by_id(session.staff_id) {
+                if staff.pin_digest == session.pin_digest && staff.role == session.role {
+                    return Ok(staff.clone());
+                }
             }
-            self.staff_pin_retry_at = None;
-            self.staff_pin_failures = 0;
         }
-        if !matches!(pin, "1234" | "5678")
-            && self.store.authenticate_pin(pin).is_ok_and(|staff| staff.role == StaffRole::Owner)
-        {
-            self.staff_pin_failures = 0;
-            return Ok(());
-        }
-        self.staff_pin_failures += 1;
-        if self.staff_pin_failures >= 5 {
-            self.staff_pin_retry_at = Some(now + std::time::Duration::from_secs(30));
-        }
-        Err(LocalStoreError::Forbidden("Valid owner PIN required").into())
+        self.sessions.remove(&key);
+        Err(LocalStoreError::Unauthorized.into())
     }
+
+    fn issue_session(&mut self, staff: &StaffMember) -> Result<String, ApiError> {
+        let token = opaque_token("cos_sess_")?;
+        let now = Instant::now();
+        self.sessions.retain(|_, session| now < session.expires_at);
+        if self.sessions.len() >= 1024 {
+            if let Some(oldest) = self.sessions.iter().min_by_key(|(_, session)| session.issued_at)
+                .map(|(key, _)| key.clone())
+            {
+                self.sessions.remove(&oldest);
+            }
+        }
+        // ponytail: restart clears single-station sessions; use site.rs for durable site auth.
+        self.sessions.insert(sha256_hex(&token), StandaloneSession {
+            staff_id: staff.id,
+            role: staff.role.clone(),
+            pin_digest: staff.pin_digest.clone(),
+            issued_at: now,
+            expires_at: now + Duration::from_secs(12 * 60 * 60),
+        });
+        Ok(token)
+    }
+}
+
+fn opaque_token(prefix: &str) -> Result<String, ApiError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    Ok(format!("{prefix}{}", hex::encode(bytes)))
+}
+
+fn sha256_hex(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 #[derive(Clone)]
@@ -168,25 +210,35 @@ fn unix_now() -> u64 {
 }
 
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
-    if req.method() == Method::OPTIONS {
-        let mut res = StatusCode::NO_CONTENT.into_response();
-        let headers = res.headers_mut();
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    let origin = req.headers().get(header::ORIGIN).filter(|origin| {
+        origin.to_str().is_ok_and(|origin| {
+            matches!(origin, "http://127.0.0.1" | "http://localhost"
+                | "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+                || ["http://127.0.0.1:", "http://localhost:"].iter().any(|prefix| {
+                    origin.strip_prefix(prefix).is_some_and(|port| {
+                        port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+                    })
+                })
+        })
+    }).cloned();
+    let mut res = if req.method() == Method::OPTIONS {
+        if origin.is_some() { StatusCode::NO_CONTENT } else { StatusCode::FORBIDDEN }.into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = res.headers_mut();
+    headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("GET, POST, PATCH, PUT, DELETE, OPTIONS"),
         );
-        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
-        return res;
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type, authorization, x-tenant-id, x-idempotency-key, idempotency-key"),
+        );
     }
-    let mut res = next.run(req).await;
-    let headers = res.headers_mut();
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, PATCH, PUT, DELETE, OPTIONS"),
-    );
-    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
     res
 }
 
@@ -289,8 +341,8 @@ impl StandaloneService {
                 store,
                 cloud: CloudBridge::new(),
                 saas_signing_secret,
-                staff_pin_failures: 0,
-                staff_pin_retry_at: None,
+                pin_throttles: HashMap::new(),
+                sessions: HashMap::new(),
             })),
         })
     }
@@ -674,23 +726,34 @@ async fn setup_complete(
     State(svc): State<StandaloneService>,
     Json(body): Json<SetupCompleteBody>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let owner_pin = body.owner_pin.ok_or(LocalStoreError::InvalidInput(
+        "Choose an owner PIN to complete setup",
+    ))?;
+    validate_new_staff_pin(&owner_pin)?;
+    let (snapshot, owner_id) = {
+        let guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+        if guard.store.is_setup_completed() {
+            return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
+        }
+        let snapshot = guard.store.snapshot_pin_login(&owner_pin)?;
+        let owner_id = snapshot.candidates.first().map(|staff| staff.id);
+        (snapshot, owner_id)
+    };
+    let permit = pin_login_verify_semaphore().acquire().await.map_err(|_| LocalStoreError::Storage)?;
+    let owner_pin = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        LocalStore::prepare_staff_pin(&snapshot, &owner_pin, owner_id)
+    }).await.map_err(|_| LocalStoreError::Storage)??;
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
     if guard.store.is_setup_completed() {
         return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
     }
-    let owner_pin = body.owner_pin.as_deref().ok_or(LocalStoreError::InvalidInput(
-        "Choose an owner PIN to complete setup",
-    ))?;
-    validate_new_staff_pin(owner_pin)?;
     guard.store.complete_setup(
         body.restaurant_name,
         body.city_state,
         body.concept_preset,
         body.owner_name,
-        body.owner_pin,
+        owner_pin,
         body.tables_count,
         body.tax_rate_bps,
         body.load_sample_data,
@@ -773,49 +836,125 @@ async fn ready(State(svc): State<StandaloneService>) -> ApiReply {
 
 #[derive(Deserialize)]
 struct PinLoginBody {
+    #[serde(default, deserialize_with = "pin_field")]
     pin: String,
 }
 
-static PIN_LOGIN_VERIFY_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
-    std::sync::OnceLock::new();
+fn pin_field<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_str().unwrap_or_default().to_owned())
+}
+
+static PIN_VERIFY_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 fn pin_login_verify_semaphore() -> &'static tokio::sync::Semaphore {
-    PIN_LOGIN_VERIFY_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2))
+    &PIN_VERIFY_SEMAPHORE
+}
+
+#[derive(Clone, Copy)]
+enum PinRequirement {
+    AnyStaff,
+    NonDefaultOwner,
+    ManagerOrOwner,
+}
+
+fn pin_retry_limit() -> ApiError {
+    ApiError(StatusCode::TOO_MANY_REQUESTS, "PIN_RETRY_LIMIT", "Wait before trying another PIN".into())
+}
+
+async fn with_verified_pin(
+    svc: &StandaloneService,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
+    pin: &str,
+    requirement: PinRequirement,
+    new_pin: Option<(&str, Option<Uuid>)>,
+    authorized: impl FnOnce(&mut InnerState, StaffMember, Option<PreparedStaffPin>) -> ApiReply,
+) -> ApiReply {
+    // ponytail: single process/IP throttle; move shared rate limiting to site.rs for multi-station auth.
+    let key = client.map_or_else(|| "loopback".into(), |Extension(ConnectInfo(addr))| addr.ip().to_string());
+    let is_throttled = |state: &InnerState| {
+        state.pin_throttles.get(&key).and_then(|entry| entry.retry_at)
+            .is_some_and(|retry_at| Instant::now() < retry_at)
+    };
+    let permit = pin_login_verify_semaphore().acquire().await.map_err(|_| LocalStoreError::Storage)?;
+    let pin = if matches!(requirement, PinRequirement::ManagerOrOwner) { pin.trim() } else { pin };
+    let snapshot = {
+        let guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+        if is_throttled(&guard) {
+            return Err(pin_retry_limit());
+        }
+        if matches!(requirement, PinRequirement::NonDefaultOwner) && matches!(pin, "1234" | "5678") {
+            None
+        } else {
+            guard.store.snapshot_pin_login(pin).ok()
+        }
+    };
+    let (verified, _permit) = if let Some(snapshot) = snapshot {
+        let pin = pin.to_owned();
+        let new_pin = new_pin.map(|(pin, exclude)| (pin.to_owned(), exclude));
+        tokio::task::spawn_blocking(move || {
+            let verified = LocalStore::verify_pin_snapshot(&pin, &snapshot).ok().filter(|staff| {
+                match requirement {
+                    PinRequirement::AnyStaff => true,
+                    PinRequirement::NonDefaultOwner => staff.role == StaffRole::Owner,
+                    PinRequirement::ManagerOrOwner => matches!(staff.role, StaffRole::Manager | StaffRole::Owner),
+                }
+            }).map(|staff| {
+                let upgrade = if matches!(requirement, PinRequirement::AnyStaff) {
+                    LocalStore::prepare_pin_upgrade(&snapshot, &staff, &pin)
+                } else {
+                    Ok(None)
+                };
+                let prepared = new_pin.map(|(pin, exclude)| {
+                    validate_new_staff_pin(&pin)?;
+                    LocalStore::prepare_staff_pin(&snapshot, &pin, exclude)
+                }).transpose();
+                (snapshot, staff, upgrade, prepared)
+            });
+            (verified, permit)
+        }).await.map_err(|_| LocalStoreError::Storage)?
+    } else {
+        (None, permit)
+    };
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    if is_throttled(&guard) {
+        return Err(pin_retry_limit());
+    }
+    if let Some((snapshot, staff, upgrade, prepared)) = verified {
+        let staff = guard.store.finish_verified_pin(&snapshot, &staff, upgrade?)?;
+        guard.pin_throttles.remove(&key);
+        return authorized(&mut guard, staff, prepared?);
+    }
+    if guard.pin_throttles.len() >= 1024 && !guard.pin_throttles.contains_key(&key) {
+        let now = Instant::now();
+        guard.pin_throttles.retain(|_, entry| entry.retry_at.is_some_and(|at| now < at));
+        if guard.pin_throttles.len() >= 1024 {
+            return Err(pin_retry_limit());
+        }
+    }
+    let entry = guard.pin_throttles.entry(key).or_default();
+    entry.failures += 1;
+    if entry.failures == 5 {
+        let delay = (30 * (1 << entry.level.min(4))).min(300);
+        entry.retry_at = Some(Instant::now() + Duration::from_secs(delay));
+        entry.level = (entry.level + 1).min(4);
+        entry.failures = 0;
+    }
+    Err(match requirement {
+        PinRequirement::AnyStaff => LocalStoreError::Unauthorized,
+        PinRequirement::NonDefaultOwner => LocalStoreError::Forbidden("Valid non-default owner PIN required"),
+        PinRequirement::ManagerOrOwner => LocalStoreError::Forbidden("Valid manager or owner PIN required"),
+    }.into())
 }
 
 async fn pin_login(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<PinLoginBody>,
 ) -> ApiReply {
-    let snapshot = {
-        let guard = svc
-            .inner
-            .lock()
-            .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-        guard.store.snapshot_pin_login(&body.pin)?
-    };
-    let pin = body.pin.clone();
-    let snapshot_for_verify = snapshot.clone();
-    let _permit = pin_login_verify_semaphore()
-        .acquire()
-        .await
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let verified = tokio::task::spawn_blocking(move || {
-        LocalStore::verify_pin_snapshot(&pin, &snapshot_for_verify)
-    })
-    .await
-    .map_err(|_| ApiError::from(LocalStoreError::Storage))??;
-    drop(_permit);
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let staff = guard.store.finish_pin_login(&snapshot, &verified, &body.pin)?;
-    let site_id = guard.store.site_id();
-    let session_token = format!("rust-demo-{}", Uuid::new_v4());
-    ok(
-        StatusCode::OK,
-        json!({
+    with_verified_pin(&svc, client, &body.pin, PinRequirement::AnyStaff, None, |guard, staff, _| {
+        let site_id = guard.store.site_id();
+        let session_token = guard.issue_session(&staff)?;
+        ok(StatusCode::OK, json!({
             "userId": staff.id,
             "tenantId": site_id,
             "displayName": staff.display_name,
@@ -823,9 +962,9 @@ async fn pin_login(
             "siteId": site_id,
             "token": session_token,
             "accessToken": session_token,
-            "mode": "demo"
-        }),
-    )
+            "authMode": "rust_embedded_local"
+        }))
+    }).await
 }
 
 async fn list_menu(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1294,8 +1433,12 @@ fn validate_new_staff_pin(pin: &str) -> Result<(), LocalStoreError> {
     Ok(())
 }
 
-async fn list_staff_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_staff_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let staff = guard.authenticate_bearer_session(&headers)?;
+    if !staff.role.is_management_or_supervisor() {
+        return Err(LocalStoreError::Forbidden("Management session required").into());
+    }
     let staff: Vec<Value> = guard.store.list_staff().iter().map(staff_response).collect();
     ok(StatusCode::OK, json!({ "ok": true, "data": staff }))
 }
@@ -1306,21 +1449,22 @@ struct CreateStaffBody {
     name: String,
     role: StaffRole,
     pin: String,
-    #[serde(default, alias = "ownerPin")]
-    owner_pin: Option<String>,
+    #[serde(default, alias = "ownerPin", deserialize_with = "pin_field")]
+    owner_pin: String,
     #[serde(default)]
     has_hiring_firing: bool,
 }
 
 async fn create_staff_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CreateStaffBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.authorize_staff_write(body.owner_pin.as_deref())?;
-    validate_new_staff_pin(&body.pin)?;
-    let member = guard.store.add_staff(body.name, body.role, body.pin, body.has_hiring_firing)?;
-    ok(StatusCode::CREATED, json!({ "ok": true, "data": staff_response(&member) }))
+    with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
+        Some((&body.pin, None)), |guard, _, pin| {
+            let member = guard.store.add_staff_with_pin(body.name, body.role, pin.ok_or(LocalStoreError::Storage)?, body.has_hiring_firing)?;
+            ok(StatusCode::CREATED, staff_response(&member))
+        }).await
 }
 
 #[derive(Deserialize)]
@@ -1329,22 +1473,21 @@ struct UpdateStaffBody {
     name: Option<String>,
     role: Option<StaffRole>,
     pin: Option<String>,
-    #[serde(default, alias = "ownerPin")]
-    owner_pin: Option<String>,
+    #[serde(default, alias = "ownerPin", deserialize_with = "pin_field")]
+    owner_pin: String,
 }
 
 async fn update_staff_handler(
     State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<Uuid>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<UpdateStaffBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.authorize_staff_write(body.owner_pin.as_deref())?;
-    if let Some(pin) = &body.pin {
-        validate_new_staff_pin(pin)?;
-    }
-    let member = guard.store.update_staff(id, body.name, body.role, body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": staff_response(&member) }))
+    with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
+        body.pin.as_deref().map(|pin| (pin, Some(id))), |guard, _, pin| {
+            let member = guard.store.update_staff_with_pin(id, body.name, body.role, pin)?;
+            ok(StatusCode::OK, staff_response(&member))
+        }).await
 }
 
 async fn list_talent_applications_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1372,20 +1515,21 @@ async fn update_talent_stage_handler(
 struct HireApplicantBody {
     role: StaffRole,
     pin: String,
-    #[serde(default, alias = "ownerPin")]
-    owner_pin: Option<String>,
+    #[serde(default, alias = "ownerPin", deserialize_with = "pin_field")]
+    owner_pin: String,
 }
 
 async fn hire_applicant_handler(
     State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<HireApplicantBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.authorize_staff_write(body.owner_pin.as_deref())?;
-    validate_new_staff_pin(&body.pin)?;
-    let staff = guard.store.hire_applicant(&id, body.role, &body.pin)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": staff_response(&staff) }))
+    with_verified_pin(&svc, client, &body.owner_pin, PinRequirement::NonDefaultOwner,
+        Some((&body.pin, None)), |guard, _, pin| {
+            let staff = guard.store.hire_applicant_with_pin(&id, body.role, pin.ok_or(LocalStoreError::Storage)?)?;
+            ok(StatusCode::OK, staff_response(&staff))
+        }).await
 }
 
 async fn list_talent_jobs_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -1656,7 +1800,7 @@ async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply 
 
 #[derive(Deserialize)]
 struct CloseZReportBody {
-    #[serde(default, alias = "staffId", alias = "managerPin", alias = "manager_pin")]
+    #[serde(default, alias = "staffId", alias = "managerPin", alias = "manager_pin", deserialize_with = "pin_field")]
     staff_id: String,
     #[serde(alias = "actualCashCountedCents", alias = "countedCashCents")]
     counted_cash_cents: i64,
@@ -1664,13 +1808,17 @@ struct CloseZReportBody {
 
 async fn close_z_report_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseZReportBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let manager = guard.store.authenticate_manager_for_close(&body.staff_id)?;
-    let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
-    let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
-    ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
+    if body.counted_cash_cents < 0 {
+        return Err(LocalStoreError::InvalidInput("Counted cash must be non-negative").into());
+    }
+    with_verified_pin(&svc, client, &body.staff_id, PinRequirement::ManagerOrOwner, None, |guard, manager, _| {
+        let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
+        let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
+        ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -1702,22 +1850,19 @@ async fn capture_handler(
 struct CashCompBody {
     order_id: String,
     reason: String,
-    #[serde(default)]
-    manager_pin: Option<String>,
+    #[serde(default, alias = "managerPin", deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn cash_comp_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CashCompBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    if let Some(pin) = &body.manager_pin {
-        if !guard.store.verify_manager_pin(pin) {
-            return Err(ApiError::from(LocalStoreError::Forbidden("Manager authorization required for comp")));
-        }
-    }
-    let order = guard.store.void_order(&body.order_id)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let order = guard.store.void_order(&body.order_id)?;
+        ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
+    }).await
 }
 
 async fn void_order_handler(
@@ -1751,20 +1896,18 @@ async fn drawer_movement_handler(
 
 #[derive(Deserialize)]
 struct VerifyManagerPinBody {
+    #[serde(default, deserialize_with = "pin_field")]
     pin: String,
 }
 
 async fn verify_manager_pin_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<VerifyManagerPinBody>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let is_valid = guard.store.verify_manager_pin(&body.pin);
-    if is_valid {
+    with_verified_pin(&svc, client, &body.pin, PinRequirement::ManagerOrOwner, None, |_, _, _| {
         ok(StatusCode::OK, json!({ "ok": true, "isManager": true }))
-    } else {
-        Err(ApiError::from(LocalStoreError::Forbidden("Invalid manager PIN or insufficient permissions")))
-    }
+    }).await
 }
 
 async fn sync_deltas_handler(
@@ -2244,22 +2387,18 @@ async fn system_resilience_handler(State(svc): State<StandaloneService>) -> ApiR
     )
 }
 
-async fn auth_me_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "tenantId": guard.store.site_id(),
-            "userId": "00000000-0000-0000-0000-000000000001",
-            "displayName": "Restaurant Operator",
-            "role": "manager",
-            "title": "General Manager",
-            "authMode": "rust_embedded_local",
-            "flsaTipPoolEligible": false,
-            "hasHiringFiringAuthority": true,
-            "capabilities": ["pos:*", "kds:*", "admin:*", "ops:*", "reports:*", "void:approve", "drawer:kick", "webhooks:*"]
-        }),
-    )
+async fn auth_me_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let staff = guard.authenticate_bearer_session(&headers)?;
+    ok(StatusCode::OK, json!({
+        "tenantId": guard.store.site_id(),
+        "userId": staff.id,
+        "displayName": staff.display_name,
+        "role": staff.role,
+        "authMode": "rust_embedded_local",
+        "flsaTipPoolEligible": !staff.role.is_management_or_supervisor() && !staff.has_hiring_firing_authority,
+        "hasHiringFiringAuthority": staff.has_hiring_firing_authority,
+    }))
 }
 
 async fn auth_roles_handler(State(_svc): State<StandaloneService>) -> ApiReply {
@@ -2355,43 +2494,36 @@ struct MintDeviceTokenBody {
     device_role: Option<String>,
     #[serde(default)]
     station: Option<String>,
-    #[serde(default)]
-    manager_pin: Option<String>,
+    #[serde(default, alias = "manager_pin", deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn auth_device_token_handler(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<MintDeviceTokenBody>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let pin = body.manager_pin.unwrap_or_else(|| "1234".to_string());
-    let authorized = guard.store.verify_manager_pin(&pin);
-    if !authorized {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "Valid Manager or Owner PIN is required to mint device tokens".to_string(),
-        ));
-    }
-    let label = body.label.unwrap_or_else(|| "POS Terminal #1".to_string());
-    let role = body.device_role.unwrap_or_else(|| "pos".to_string());
-    let site_id = guard.store.site_id();
-    ok(
-        StatusCode::CREATED,
-        json!({
-            "deviceId": format!("dev-{}", unix_now()),
-            "tenantId": site_id,
-            "label": label,
-            "deviceRole": role,
-            "station": body.station,
-            "token": format!("cos_native_{}_{}", role, unix_now()),
-            "capabilities": if role == "kds" {
-                vec!["kds:station", "kds:bump"]
-            } else {
-                vec!["pos:orders", "pos:checkout", "kds:read"]
-            }
-        }),
-    )
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let label = body.label.unwrap_or_else(|| "POS Terminal #1".to_string());
+        let role = body.device_role.unwrap_or_else(|| "pos".to_string());
+        let site_id = guard.store.site_id();
+        ok(
+            StatusCode::CREATED,
+            json!({
+                "deviceId": format!("dev-{}", Uuid::new_v4()),
+                "tenantId": site_id,
+                "label": label,
+                "deviceRole": role,
+                "station": body.station,
+                "token": opaque_token("cos_dev_")?,
+                "capabilities": if role == "kds" {
+                    vec!["kds:station", "kds:bump"]
+                } else {
+                    vec!["pos:orders", "pos:checkout", "kds:read"]
+                }
+            }),
+        )
+    }).await
 }
 
 async fn stripe_webhook_native_handler(
@@ -4456,6 +4588,124 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    async fn test_request(
+        app: &Router, method: &str, uri: &str, body: Option<Value>, token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn test_pin_session(app: &Router, pin: &str) -> Value {
+        let (status, body) = test_request(app, "POST", "/v1/auth/pin-login", Some(json!({"pin": pin})), None).await;
+        assert_eq!(status, StatusCode::OK);
+        body["data"].clone()
+    }
+
+    #[tokio::test]
+    async fn pin_required_for_comp_and_device_token_and_failures_are_throttled() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(44), "test".into())
+            .unwrap().router();
+        for (uri, body) in [
+            ("/v1/payments/cash-comp", json!({"order_id": "irrelevant", "reason": "test"})),
+            ("/v1/auth/device-token", json!({})),
+        ] {
+            let (status, _) = test_request(&app, "POST", uri, Some(body), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        let (status, device) = test_request(&app, "POST", "/v1/auth/device-token",
+            Some(json!({"managerPin": "1234"})), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(hex::decode(device["data"]["token"].as_str().unwrap()
+            .strip_prefix("cos_dev_").unwrap()).unwrap().len(), 32);
+
+        for attempt in 0..6 {
+            let (status, body) = test_request(&app, "POST", "/v1/auth/pin-login",
+                Some(json!({"pin": "0000"})), None).await;
+            if attempt < 5 {
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            } else {
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+                assert_eq!(body["error"]["code"], "PIN_RETRY_LIMIT");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_rotation_revokes_standalone_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(45), "test".into()).unwrap();
+        let manager = svc.inner.lock().unwrap().store.add_staff(
+            "Shift manager".into(), StaffRole::Manager, "8492".into(), true,
+        ).unwrap();
+        let app = svc.clone().router();
+
+        for (pin, new_pin, new_role) in [
+            ("8492", Some("8493".into()), None),
+            ("8493", None, Some(StaffRole::Server)),
+        ] {
+            let session = test_pin_session(&app, pin).await;
+            let token = session["token"].as_str();
+            let (status, who) = test_request(&app, "GET", "/v1/auth/session", None, token).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(who["data"]["userId"], manager.id.to_string());
+            assert_eq!(who["data"]["displayName"], "Shift manager");
+            assert_eq!(who["data"]["role"], "manager");
+            assert_eq!(who["data"]["flsaTipPoolEligible"], false);
+            assert_eq!(who["data"]["hasHiringFiringAuthority"], true);
+
+            svc.inner.lock().unwrap().store.update_staff(manager.id, None, new_role, new_pin).unwrap();
+            for uri in ["/v1/admin/staff", "/v1/auth/me"] {
+                let (status, _) = test_request(&app, "GET", uri, None, token).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_cors_only_allows_local_origins() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = StandaloneService::open(&dir.path().join("cors.db"), Uuid::from_u128(46), "test".into())
+            .unwrap().router();
+        for (origin, allowed) in [
+            ("http://127.0.0.1:5172", true),
+            ("http://localhost", true),
+            ("tauri://localhost", true),
+            ("https://evil.example", false),
+            ("http://127.0.0.1.evil.com", false),
+            ("http://localhost:65536", false),
+        ] {
+            for method in ["OPTIONS", "GET"] {
+                let response = app.clone().oneshot(Request::builder().method(method).uri("/health")
+                    .header(header::ORIGIN, origin).body(Body::empty()).unwrap()).await.unwrap();
+                let expected = match (method, allowed) {
+                    ("OPTIONS", true) => StatusCode::NO_CONTENT,
+                    ("OPTIONS", false) => StatusCode::FORBIDDEN,
+                    _ => StatusCode::OK,
+                };
+                assert_eq!(response.status(), expected, "{method} {origin}");
+                assert_eq!(response.headers()[header::VARY], "Origin");
+                assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .map(|value| value.to_str().unwrap()), allowed.then_some(origin));
+                assert_eq!(response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_HEADERS), allowed);
+                assert_eq!(response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_METHODS), allowed);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn standalone_router_executes_full_pos_kds_cash_and_saas_bridge_workflow() {
         let dir = tempfile::tempdir().unwrap();
@@ -4804,16 +5054,13 @@ mod tests {
             Request::builder().method("POST").uri("/v1/setup/reset").body(Body::empty()).unwrap(),
         ).await.unwrap();
         assert_eq!(reset.status(), StatusCode::NOT_FOUND);
-        let login = app.clone().oneshot(
-            Request::builder().method("POST").uri("/v1/auth/pin-login")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"pin":"8492"}"#)).unwrap(),
-        ).await.unwrap();
-        assert_eq!(login.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(login.into_body(), 65536).await.unwrap();
-        let login: Value = serde_json::from_slice(&bytes).unwrap();
-        let token = login["data"]["token"].as_str().unwrap();
-        assert!(Uuid::parse_str(token.strip_prefix("rust-demo-").unwrap()).is_ok());
+        let login = test_pin_session(&app, "8492").await;
+        let token = login["token"].as_str().unwrap();
+        assert_eq!(hex::decode(token.strip_prefix("cos_sess_").unwrap()).unwrap().len(), 32);
+        assert!(!token.starts_with("rust-demo-"));
+        assert_ne!(login["mode"], "demo");
+        assert_eq!(login["accessToken"], token);
+        assert_eq!(login["authMode"], "rust_embedded_local");
 
         for (body, expected) in [
             (json!({"name":"Cashier","role":"server","pin":"9741"}), StatusCode::FORBIDDEN),
@@ -4843,6 +5090,17 @@ mod tests {
                 assert!(updated["data"].get("pinDigest").is_none());
             }
         }
+        let (status, _) = test_request(&app, "GET", "/v1/admin/staff", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let server = test_pin_session(&app, "9741").await;
+        let (status, _) = test_request(&app, "GET", "/v1/admin/staff", None, server["token"].as_str()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, value) = test_request(&app, "GET", "/v1/admin/staff", None, Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let member = &value["data"][0];
+        assert!(member["id"].is_string());
+        assert!(member["displayName"].is_string());
+        assert!(member.get("pinDigest").is_none());
         for index in 0..6 {
             let response = app.clone().oneshot(
                 Request::builder().method("POST").uri("/v1/admin/staff")
@@ -4852,16 +5110,6 @@ mod tests {
             let expected = if index == 5 { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::FORBIDDEN };
             assert_eq!(response.status(), expected);
         }
-        let response = app.oneshot(
-            Request::builder().uri("/v1/admin/staff").body(Body::empty()).unwrap(),
-        ).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
-        let member = &value["data"][0];
-        assert!(member["id"].is_string());
-        assert!(member["displayName"].is_string());
-        assert!(member.get("pinDigest").is_none());
     }
 
     #[test]

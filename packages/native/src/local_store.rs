@@ -655,12 +655,17 @@ pub struct LocalStore {
 
 /// Snapshot of staff verifiers taken under the store lock, before scrypt.
 /// Verification must run after releasing the lock; `finish_pin_login`
-/// rechecks `revision` and the staff entry before issuing a session.
+/// rechecks the authenticated staff entry before issuing a session.
 #[derive(Debug, Clone)]
 pub struct PinLoginSnapshot {
     pub revision: u64,
     pub site_id: Uuid,
     pub candidates: Vec<StaffMember>,
+}
+
+pub(crate) struct PreparedStaffPin {
+    revision: u64,
+    digest: String,
 }
 
 fn pin_digest(site_id: Uuid, pin: &str) -> String {
@@ -962,49 +967,75 @@ impl LocalStore {
             .ok_or(LocalStoreError::Unauthorized)
     }
 
-    /// Recheck revision/staff unchanged, then lazy-upgrade legacy hashes.
+    /// Recheck the authenticated credential before issuing a session.
     pub fn finish_pin_login(
         &mut self,
         snapshot: &PinLoginSnapshot,
         authenticated: &StaffMember,
         pin: &str,
     ) -> Result<StaffMember, LocalStoreError> {
-        if self.staff_revision != snapshot.revision {
-            return Err(LocalStoreError::Conflict(
-                "Staff directory changed during authentication",
-            ));
-        }
-        let current = self
-            .state
-            .staff
-            .iter()
-            .find(|s| s.id == authenticated.id)
-            .ok_or(LocalStoreError::Conflict(
-                "Staff directory changed during authentication",
-            ))?;
-        let snapshotted = snapshot
-            .candidates
-            .iter()
-            .find(|s| s.id == authenticated.id)
-            .ok_or(LocalStoreError::Conflict(
-                "Staff directory changed during authentication",
-            ))?;
-        if current.pin_digest != snapshotted.pin_digest
-            || current.pin_digest != authenticated.pin_digest
-            || self.state.staff.len() != snapshot.candidates.len()
-        {
-            return Err(LocalStoreError::Conflict(
-                "Staff directory changed during authentication",
-            ));
-        }
-        if current.pin_digest.contains(':') || matches!(pin, "1234" | "5678") {
-            return Ok(current.clone());
-        }
-        self.update_staff(authenticated.id, None, None, Some(pin.to_owned()))
+        let upgrade = Self::prepare_pin_upgrade(snapshot, authenticated, pin)?;
+        self.finish_verified_pin(snapshot, authenticated, upgrade)
     }
 
-    pub fn staff_revision(&self) -> u64 {
-        self.staff_revision
+    pub(crate) fn prepare_pin_upgrade(
+        snapshot: &PinLoginSnapshot,
+        staff: &StaffMember,
+        pin: &str,
+    ) -> Result<Option<String>, LocalStoreError> {
+        if staff.pin_digest.contains(':') || matches!(pin, "1234" | "5678") {
+            return Ok(None);
+        }
+        Ok(Some(Self::prepare_staff_pin(snapshot, pin, Some(staff.id))?.digest))
+    }
+
+    pub(crate) fn finish_verified_pin(
+        &mut self,
+        snapshot: &PinLoginSnapshot,
+        authenticated: &StaffMember,
+        upgrade: Option<String>,
+    ) -> Result<StaffMember, LocalStoreError> {
+        let changed = || LocalStoreError::Conflict("Staff credential changed during authentication");
+        let matches_credential = |staff: &StaffMember| {
+            staff.id == authenticated.id
+                && staff.pin_digest == authenticated.pin_digest
+                && staff.role == authenticated.role
+        };
+        let current = self.staff_by_id(authenticated.id).filter(|staff| matches_credential(staff))
+            .ok_or_else(changed)?;
+        if !snapshot.candidates.iter().any(matches_credential) {
+            return Err(changed());
+        }
+        // PIN uniqueness is checked on each write. An unrelated revision cannot
+        // introduce a duplicate while the credential being upgraded still exists.
+        if let Some(digest) = upgrade {
+            return self.update_staff_with_digest(authenticated.id, None, None, Some(digest));
+        }
+        Ok(current.clone())
+    }
+
+    pub(crate) fn prepare_staff_pin(
+        snapshot: &PinLoginSnapshot,
+        pin: &str,
+        exclude: Option<Uuid>,
+    ) -> Result<PreparedStaffPin, LocalStoreError> {
+        let legacy = pin_digest(snapshot.site_id, pin);
+        if snapshot.candidates.iter().any(|staff| {
+            Some(staff.id) != exclude && pin_matches(pin, &legacy, &staff.pin_digest)
+        }) {
+            return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
+        }
+        Ok(PreparedStaffPin {
+            revision: snapshot.revision,
+            digest: crate::pin_verifier::create(pin).ok_or(LocalStoreError::Storage)?,
+        })
+    }
+
+    fn prepared_digest(&self, pin: PreparedStaffPin) -> Result<String, LocalStoreError> {
+        if pin.revision != self.staff_revision {
+            return Err(LocalStoreError::Conflict("Staff directory changed while preparing PIN"));
+        }
+        Ok(pin.digest)
     }
 
     pub fn list_menu(&self) -> Vec<MenuItem> {
@@ -1676,31 +1707,18 @@ impl LocalStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn complete_setup(
+    pub(crate) fn complete_setup(
         &mut self,
         restaurant_name: String,
         city_state: String,
         concept_preset: String,
         owner_name: String,
-        owner_pin: Option<String>,
+        owner_pin: PreparedStaffPin,
         tables_count: u32,
         tax_rate_bps: i64,
         load_sample_data: bool,
     ) -> Result<(), LocalStoreError> {
-        let owner_digest = if let Some(pin) = owner_pin.as_deref() {
-            if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
-            }
-            let legacy_digest = pin_digest(self.state.site_id, pin);
-            if self.state.staff.iter().skip(1).any(|staff| {
-                pin_matches(pin, &legacy_digest, &staff.pin_digest)
-            }) {
-                return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
-            }
-            Some(crate::pin_verifier::create(pin).ok_or(LocalStoreError::Storage)?)
-        } else {
-            None
-        };
+        let owner_digest = self.prepared_digest(owner_pin)?;
         self.state.setup_completed = true;
         self.state.restaurant_name = if restaurant_name.trim().is_empty() {
             "Alley Katz Taproom & Kitchen".to_string()
@@ -1712,18 +1730,11 @@ impl LocalStore {
         self.state.tables_count = tables_count;
         self.state.tax_rate_bps = tax_rate_bps.clamp(0, 2500);
 
-        let mut staff_touched = false;
         if let Some(staff_owner) = self.state.staff.first_mut() {
             if !owner_name.trim().is_empty() {
                 staff_owner.display_name = owner_name.trim().to_string();
-                staff_touched = true;
             }
-            if let Some(digest) = owner_digest {
-                staff_owner.pin_digest = digest;
-                staff_touched = true;
-            }
-        }
-        if staff_touched {
+            staff_owner.pin_digest = owner_digest;
             self.staff_revision = self.staff_revision.wrapping_add(1);
         }
 
@@ -2132,20 +2143,25 @@ impl LocalStore {
         pin: String,
         has_hiring_firing: bool,
     ) -> Result<StaffMember, LocalStoreError> {
-        if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
-        }
-        let digest = pin_digest(self.state.site_id, &pin);
-        if self.state.staff.iter().any(|s| pin_matches(&pin, &digest, &s.pin_digest)) {
-            return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
-        }
+        let pin = Self::prepare_staff_pin(&self.snapshot_pin_login(&pin)?, &pin, None)?;
+        self.add_staff_with_pin(name, role, pin, has_hiring_firing)
+    }
+
+    pub(crate) fn add_staff_with_pin(
+        &mut self,
+        name: String,
+        role: StaffRole,
+        pin: PreparedStaffPin,
+        has_hiring_firing: bool,
+    ) -> Result<StaffMember, LocalStoreError> {
+        let digest = self.prepared_digest(pin)?;
         let id = Uuid::new_v4();
         let member = StaffMember {
             id,
             display_name: name,
             role,
             has_hiring_firing_authority: has_hiring_firing,
-            pin_digest: crate::pin_verifier::create(&pin).ok_or(LocalStoreError::Storage)?,
+            pin_digest: digest,
         };
         self.state.staff.push(member.clone());
         if let Err(error) = self.save() {
@@ -2163,7 +2179,30 @@ impl LocalStore {
         role: Option<StaffRole>,
         pin: Option<String>,
     ) -> Result<StaffMember, LocalStoreError> {
-        let site_id = self.state.site_id;
+        let pin = pin.map(|pin| {
+            Self::prepare_staff_pin(&self.snapshot_pin_login(&pin)?, &pin, Some(staff_id))
+        }).transpose()?;
+        self.update_staff_with_pin(staff_id, name, role, pin)
+    }
+
+    pub(crate) fn update_staff_with_pin(
+        &mut self,
+        staff_id: Uuid,
+        name: Option<String>,
+        role: Option<StaffRole>,
+        pin: Option<PreparedStaffPin>,
+    ) -> Result<StaffMember, LocalStoreError> {
+        let digest = pin.map(|pin| self.prepared_digest(pin)).transpose()?;
+        self.update_staff_with_digest(staff_id, name, role, digest)
+    }
+
+    fn update_staff_with_digest(
+        &mut self,
+        staff_id: Uuid,
+        name: Option<String>,
+        role: Option<StaffRole>,
+        digest: Option<String>,
+    ) -> Result<StaffMember, LocalStoreError> {
         let index = self
             .state
             .staff
@@ -2186,15 +2225,8 @@ impl LocalStore {
         if let Some(r) = role {
             member.role = r;
         }
-        if let Some(p) = pin {
-            if !(4..=8).contains(&p.len()) || !p.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(LocalStoreError::InvalidInput("PIN must be 4-8 numeric digits"));
-            }
-            let digest = pin_digest(site_id, &p);
-            if self.state.staff.iter().any(|staff| staff.id != staff_id && pin_matches(&p, &digest, &staff.pin_digest)) {
-                return Err(LocalStoreError::Conflict("PIN already assigned to another staff member"));
-            }
-            member.pin_digest = crate::pin_verifier::create(&p).ok_or(LocalStoreError::Storage)?;
+        if let Some(digest) = digest {
+            member.pin_digest = digest;
         }
         self.state.staff[index] = member.clone();
         if let Err(error) = self.save() {
@@ -2351,6 +2383,13 @@ impl LocalStore {
     }
 
     pub fn hire_applicant(&mut self, id: &str, role: StaffRole, pin: &str) -> Result<StaffMember, LocalStoreError> {
+        let pin = Self::prepare_staff_pin(&self.snapshot_pin_login(pin)?, pin, None)?;
+        self.hire_applicant_with_pin(id, role, pin)
+    }
+
+    pub(crate) fn hire_applicant_with_pin(
+        &mut self, id: &str, role: StaffRole, pin: PreparedStaffPin,
+    ) -> Result<StaffMember, LocalStoreError> {
         let index = self.state.talent_applications.iter().position(|app| app.id == id)
             .ok_or(LocalStoreError::NotFound("Applicant not found"))?;
         let app = &self.state.talent_applications[index];
@@ -2359,7 +2398,7 @@ impl LocalStore {
         }
         let name = app.name.clone();
         let previous_stage = std::mem::replace(&mut self.state.talent_applications[index].stage, "hired".into());
-        match self.add_staff(name, role, pin.to_string(), false) {
+        match self.add_staff_with_pin(name, role, pin, false) {
             Ok(staff) => Ok(staff),
             Err(error) => {
                 self.state.talent_applications[index].stage = previous_stage;
@@ -3086,7 +3125,7 @@ mod tests {
     }
 
     #[test]
-    fn pin_login_rejects_when_staff_revision_changes() {
+    fn pin_login_rechecks_only_the_target_credential() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("revision.db");
         let site = Uuid::from_u128(43);
@@ -3101,13 +3140,22 @@ mod tests {
                 false,
             )
             .unwrap();
+        assert!(store.finish_pin_login(&snapshot, &authenticated, "1234").is_ok());
+
+        let snapshot = store.snapshot_pin_login("9999").unwrap();
+        let staff = LocalStore::verify_pin_snapshot("9999", &snapshot).unwrap();
+        store.update_staff(staff.id, None, Some(StaffRole::Manager), None).unwrap();
         assert!(matches!(
-            store.finish_pin_login(&snapshot, &authenticated, "1234"),
+            store.finish_pin_login(&snapshot, &staff, "9999"),
             Err(LocalStoreError::Conflict(_))
         ));
-        let fresh = store.snapshot_pin_login("1234").unwrap();
-        let fresh_auth = LocalStore::verify_pin_snapshot("1234", &fresh).unwrap();
-        assert!(store.finish_pin_login(&fresh, &fresh_auth, "1234").is_ok());
+        let snapshot = store.snapshot_pin_login("9999").unwrap();
+        let staff = LocalStore::verify_pin_snapshot("9999", &snapshot).unwrap();
+        store.update_staff(staff.id, None, None, Some("9998".into())).unwrap();
+        assert!(matches!(
+            store.finish_pin_login(&snapshot, &staff, "9999"),
+            Err(LocalStoreError::Conflict(_))
+        ));
     }
 
     #[test]
