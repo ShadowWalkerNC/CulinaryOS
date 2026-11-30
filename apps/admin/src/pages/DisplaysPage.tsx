@@ -24,6 +24,7 @@ import {
   type DisplayDevice,
   type DisplayMode,
 } from '@culinaryos/shared';
+import { CastMenuControl } from '../components/CastMenuControl';
 
 const API = getApiBase();
 const TENANT_ID = getTenantId();
@@ -266,6 +267,12 @@ export function DisplaysPage() {
           <span>{actionMessage}</span>
         </div>
       )}
+
+      {/* Google Cast pilot sender (renders only when VITE_CAST_ENABLED=true) */}
+      <CastMenuControl
+        displayBaseUrl={lanInfo?.surfaces?.display || 'http://localhost:5181'}
+        apiBaseUrl={API}
+      />
 
       {/* CleanMyTV & Zero-Config LAN Provisioning Bar */}
       <div className="bg-slate-900 text-white rounded-2xl p-5 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">

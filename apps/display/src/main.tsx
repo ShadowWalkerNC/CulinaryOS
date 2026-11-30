@@ -15,6 +15,7 @@ import { StaffView } from './views/StaffView';
 import { DigitalMenuView } from './views/DigitalMenuView';
 import { PickupStatusView } from './views/PickupStatusView';
 import { MarketingPromoView } from './views/MarketingPromoView';
+import { CastReceiverView } from './views/CastReceiverView';
 
 // Cheezies Gourmet Views
 import { CheeziesOpsView } from './views/cheezies/CheeziesOpsView';
@@ -60,6 +61,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 
           <Route path="/promo" element={<MarketingPromoView />} />
           <Route path="/display/promo" element={<MarketingPromoView />} />
+
+          <Route path="/cast/receiver" element={<CastReceiverView />} />
+          <Route path="/display/cast/receiver" element={<CastReceiverView />} />
 
           {/* Cheezies Dedicated Food Truck Views */}
           <Route path="/cheezies/ops" element={<CheeziesOpsView />} />

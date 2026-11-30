@@ -155,6 +155,57 @@ displayCommand
     }
   });
 
+// 5b. Google Cast menu-board config & diagnostics (pilot)
+displayCommand
+  .command('cast')
+  .description('Print the Cast receiver URL for a board and probe its menu feed')
+  .option('--board <board>', 'Cast board (pilot scope: menu)', 'menu')
+  .option('--display-url <url>', 'Display app base URL (receiver host)', 'http://localhost:5181')
+  .option('--app-id <id>', 'Registered Cast receiver application ID')
+  .option('--tenant <id>', 'Tenant ID')
+  .action(async (opts) => {
+    // NOTE: duplicates buildCastReceiverUrl from @culinaryos/shared/cast to
+    // avoid adding a workspace dependency to the CLI. Keep the two in sync.
+    try {
+      if (opts.board !== 'menu') {
+        throw new Error(`Unsupported Cast board '${opts.board}'. Pilot scope: menu`);
+      }
+      const base = String(opts.displayUrl).replace(/\/$/, '');
+      const params = new URLSearchParams({ board: opts.board });
+      if (opts.appId) params.set('appId', String(opts.appId));
+      const receiverUrl = `${base}/cast/receiver?${params.toString()}`;
+      console.log(chalk.bold.hex('#F59E0B')('\nGoogle Cast Menu Board (pilot):'));
+      console.log(chalk.white(`  Receiver URL: ${receiverUrl}`));
+      console.log(
+        opts.appId
+          ? chalk.white(`  App ID:       ${opts.appId}`)
+          : chalk.yellow('  App ID:       UNREGISTERED (set --app-id; sessions will fail without it)')
+      );
+
+      const data: any = await apiGet(
+        `/v1/displays/projection?mode=guest&view=menu&brand=culinaryos`,
+        opts.tenant
+      );
+      const payload = data.data ?? data;
+      const categories: any[] = Array.isArray(payload.categories) ? payload.categories : [];
+      const itemCount = categories.reduce(
+        (n, c) => n + (Array.isArray(c.items) ? c.items.length : 0),
+        0
+      );
+      if (categories.length === 0) {
+        throw new Error('Menu feed returned zero categories; check menu seeding and API target');
+      }
+      console.log(
+        chalk.bold.green(
+          `  Feed:         OK — ${categories.length} categories, ${itemCount} items (updated ${payload.updatedAt || 'unknown'})\n`
+        )
+      );
+    } catch (err: any) {
+      console.error(chalk.red(`\n✖ Cast diagnostics failed: ${err.message}\n`));
+      process.exitCode = 1;
+    }
+  });
+
 // 6. Preview Live Projection
 displayCommand
   .command('projection')
