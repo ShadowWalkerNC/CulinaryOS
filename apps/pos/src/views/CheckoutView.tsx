@@ -52,6 +52,7 @@ export function CheckoutView() {
   const [processing, setProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [paid, setPaid] = useState(false);
+  const [drawerFeedback, setDrawerFeedback] = useState<{ kicked: boolean; message: string } | null>(null);
   // Local cash/comp records await server reconciliation. Card settlement
   // requires the processor-backed checkout and never uses offline replay.
   const [paymentQueued, setPaymentQueued] = useState(false);
@@ -129,8 +130,21 @@ export function CheckoutView() {
     seatTotals[s] = (seatTotals[s] ?? 0) + item.line_total;
   });
 
+  async function kickCashDrawer() {
+    try {
+      const result = await hardwarePrinter.kickCashDrawer();
+      setDrawerFeedback({ kicked: result.success, message: result.message });
+    } catch (error) {
+      setDrawerFeedback({
+        kicked: false,
+        message: error instanceof Error ? error.message : 'Cash drawer unavailable.',
+      });
+    }
+  }
+
   async function finalizePayment(authorizedBy?: string) {
     if (isSeatPreview) return;
+    setDrawerFeedback(null);
     setPaymentError(null);
     setProcessing(true);
     const tenantId = order.tenant_id ?? usePOSStore.getState().tenantId;
@@ -202,7 +216,7 @@ export function CheckoutView() {
         setQueuedDeltaCount(pendingAfterEnqueue.length);
         setPaid(true);
         if (method === 'cash') {
-          hardwarePrinter.kickCashDrawer().catch(() => {});
+          await kickCashDrawer();
         }
         return;
       }
@@ -263,7 +277,7 @@ export function CheckoutView() {
 
       // Automatically kick cash drawer on cash tender
       if (method === 'cash') {
-        hardwarePrinter.kickCashDrawer().catch(() => {});
+        await kickCashDrawer();
       }
     } catch (err: any) {
       setPaymentError('Payment not confirmed: ' + (err?.message ?? err));
@@ -357,6 +371,7 @@ export function CheckoutView() {
   }
 
   function handleCloseCheckout() {
+    setDrawerFeedback(null);
     setActiveOrder(null);
     setView('tables');
   }
@@ -416,6 +431,13 @@ export function CheckoutView() {
                   {queuedDeltaCount} unsynced transaction{queuedDeltaCount === 1 ? '' : 's'} in the offline queue.
                   This is a local cash/comp record, not a card authorization.
                 </p>
+              </div>
+            )}
+
+            {method === 'cash' && drawerFeedback && !drawerFeedback.kicked && (
+              <div role="status" data-testid="manual-drawer-fallback" className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 max-w-md mx-auto text-amber-900">
+                <p className="font-bold">Open the cash drawer manually.</p>
+                <p className="text-sm">{drawerFeedback.message}</p>
               </div>
             )}
 
