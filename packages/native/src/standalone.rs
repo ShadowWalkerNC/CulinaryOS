@@ -809,7 +809,7 @@ async fn setup_complete(
         addons.insert(SaasAddon::ManagedStripeConnect);
         let payload = SaasEntitlementPayload {
             grant_id: "alpha-pro-grant-001".to_string(),
-            customer_id: "cust-alley-katz-alpha".to_string(),
+            customer_id: "cust-northern-fixins-alpha".to_string(),
             site_id,
             plan_tier: "saas_pro".to_string(),
             addons,
@@ -1519,7 +1519,7 @@ async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     addons.insert(SaasAddon::ManagedStripeConnect);
     let payload = SaasEntitlementPayload {
         grant_id: "alpha-pro-grant-001".to_string(),
-        customer_id: "cust-alley-katz-alpha".to_string(),
+        customer_id: "cust-northern-fixins-alpha".to_string(),
         site_id,
         plan_tier: "saas_pro".to_string(),
         addons,
@@ -3330,7 +3330,7 @@ async fn auth_signup_native_handler(
         .get("restaurant_name")
         .or_else(|| body.get("restaurantName"))
         .and_then(|v| v.as_str())
-        .unwrap_or("Alley Katz Taproom & Kitchen");
+        .unwrap_or("Northern Fixins Food Truck");
     ok(
         StatusCode::CREATED,
         json!({
@@ -5088,11 +5088,11 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         <div class="grid-2">
           <div>
             <label for="restaurantName">Restaurant / Venue Name</label>
-            <input id="restaurantName" type="text" value="Alley Katz Taproom &amp; Kitchen" />
+            <input id="restaurantName" type="text" value="Northern Fixins Food Truck" />
           </div>
           <div>
             <label for="cityState">City &amp; State</label>
-            <input id="cityState" type="text" value="Cuyahoga Falls, OH" />
+            <input id="cityState" type="text" value="Bangor, ME" />
           </div>
         </div>
         <div class="grid-2">
@@ -5101,7 +5101,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
             <input id="ownerName" type="text" value="Nathaniel (Operator)" />
           </div>
           <div>
-            <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits)</label>
+            <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits, not 1234/5678)</label>
             <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required />
           </div>
         </div>
@@ -5221,6 +5221,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     <div style="font-family:monospace;font-size:12px;color:var(--muted);" id="step-counter">STEP 1 OF 5</div>
     <button type="button" id="btn-next" class="btn btn-primary" onclick="nextStep()">Continue Setup</button>
   </div>
+  <div id="setup-error" role="alert" style="display:none;max-width:960px;margin:12px auto 0;padding:12px 16px;border:1px solid var(--danger);border-radius:10px;background:rgba(220,38,38,.12);color:#fecaca;font-size:14px;"></div>
 
   <script>
     let currentStep = 1;
@@ -5261,8 +5262,22 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         return;
       }
       const btn = document.getElementById('btn-next');
+      const errBox = document.getElementById('setup-error');
+      const fail = (msg) => {
+        errBox.textContent = msg;
+        errBox.style.display = 'block';
+        btn.disabled = false;
+        btn.textContent = 'Complete Installation & Launch Workstation';
+      };
+      errBox.style.display = 'none';
       btn.disabled = true;
       btn.textContent = 'PROVISIONING WORKSTATION...';
+
+      const pinValue = (document.getElementById('ownerPin').value || '').trim();
+      if (!/^\d{4,8}$/.test(pinValue) || pinValue === '1234' || pinValue === '5678') {
+        fail('Owner PIN must be 4–8 digits and not a default (1234 / 5678). Go back to Step 1 to change it.');
+        return;
+      }
 
       const payload = {
         restaurantName: document.getElementById('restaurantName').value,
@@ -5285,11 +5300,13 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         const json = await res.json();
         if (json.ok && json.data && json.data.workstationUrl) {
           window.location.href = json.data.workstationUrl;
-        } else {
+        } else if (json.ok) {
           window.location.href = '/';
+        } else {
+          fail((json.error && json.error.message) || ('Setup failed (HTTP ' + res.status + '). Nothing was saved.'));
         }
       } catch (e) {
-        window.location.href = '/';
+        fail('Setup request failed: ' + (e && e.message ? e.message : 'network error') + '. Nothing was saved.');
       }
     }
   </script>
@@ -5538,8 +5555,8 @@ mod tests {
         for (uri, body, expected) in [
             ("/v1/orders/drawer/open", None, &b"\x1bp\x00\x19\xfa"[..]),
             ("/v1/hardware/print", Some(json!({
-                "printerIp": addr.to_string(), "lines": ["Alley Katz", "Cash receipt"],
-            })), &b"\x1b@Alley Katz\nCash receipt\n\x1dVB\x00"[..]),
+                "printerIp": addr.to_string(), "lines": ["Northern Fixins", "Cash receipt"],
+            })), &b"\x1b@Northern Fixins\nCash receipt\n\x1dVB\x00"[..]),
             ("/v1/hardware/print", Some(json!({
                 "ip": addr.ip().to_string(), "port": addr.port(), "rawBase64": "G0BUZXN0Cg==",
             })), &b"\x1b@Test\n"[..]),
@@ -5930,7 +5947,7 @@ mod tests {
                         .uri("/v1/webhooks/endpoints")
                         .header("content-type", "application/json")
                         .body(Body::from(
-                            r#"{"id":"wh-ep-custom-99","url":"https://erp.alleykatz.io/hooks","description":"Alley Katz ERP Sync","events":["order.paid","z_report.closed"]}"#,
+                            r#"{"id":"wh-ep-custom-99","url":"https://erp.northernfixins.io/hooks","description":"Northern Fixins ERP Sync","events":["order.paid","z_report.closed"]}"#,
                         ))
                         .unwrap(),
                 )
@@ -5959,7 +5976,7 @@ mod tests {
                         .uri("/v1/commissary/transfers/request")
                         .header("content-type", "application/json")
                         .body(Body::from(
-                            r#"{"id":"trf-777","fromUnit":"Central Commissary","toUnit":"Alley Katz Taproom","totalCostCents":64000,"itemsCount":8}"#,
+                            r#"{"id":"trf-777","fromUnit":"Central Commissary","toUnit":"Northern Fixins","totalCostCents":64000,"itemsCount":8}"#,
                         ))
                         .unwrap(),
                 )

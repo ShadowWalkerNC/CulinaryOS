@@ -631,6 +631,28 @@ export function useActiveAssistance() {
   });
 }
 
+export function useVenueBrand() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  return useQuery({
+    queryKey: ['venue', 'brand'],
+    queryFn: async (): Promise<string | null> => {
+      const API = getApiBase();
+      try {
+        const res = await fetch(`${API}/v1/setup/status`, {
+          headers: apiHeaders(tenantId),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => ({}));
+        const name = body?.data?.restaurantName ?? body?.restaurantName;
+        return typeof name === 'string' && name.trim() ? name.trim() : null;
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 60_000,
+  });
+}
+
 export function useDismissAssistance() {
   const qc = useQueryClient();
   const tenantId = usePOSStore((s) => s.tenantId);

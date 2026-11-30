@@ -2026,7 +2026,7 @@ impl LocalStore {
         let owner_digest = self.prepared_digest(owner_pin)?;
         self.state.setup_completed = true;
         self.state.restaurant_name = if restaurant_name.trim().is_empty() {
-            "Alley Katz Taproom & Kitchen".to_string()
+            "Northern Fixins Food Truck".to_string()
         } else {
             restaurant_name.trim().to_string()
         };
@@ -2408,7 +2408,7 @@ impl LocalStore {
                 CommissaryTransferRecord {
                     id: "trf-001".to_string(),
                     from_unit: "Central Commissary Kitchen".to_string(),
-                    to_unit: "Alley Katz Taproom & Kitchen".to_string(),
+                    to_unit: "Northern Fixins Food Truck".to_string(),
                     status: "in_transit".to_string(),
                     total_cost_cents: 42500,
                     items_count: 6,

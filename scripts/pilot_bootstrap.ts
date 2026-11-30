@@ -1,5 +1,5 @@
 /**
- * CulinaryOS Pilot Deployment Bootstrap (Phase 1: Alley Katz Posture)
+ * CulinaryOS Pilot Deployment Bootstrap (Phase 1: Northern Fixins Posture)
  *
  * Bootstraps and certifies a dedicated pilot restaurant environment:
  * 1. Environment & configuration sanity checks.
@@ -50,7 +50,7 @@ export async function runPilotBootstrap(options?: {
   venueName?: string;
 }): Promise<PilotBootstrapResult> {
   const tenantId = options?.tenantId ?? '00000000-0000-0000-0000-000000000001';
-  const venueName = options?.venueName ?? 'Alley Katz Pub & Grill';
+  const venueName = options?.venueName ?? 'Northern Fixins Food Truck';
   const timestamp = new Date().toISOString();
 
   // 1. Environment Analysis
