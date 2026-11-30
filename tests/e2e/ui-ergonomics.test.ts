@@ -482,6 +482,13 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(checkoutSource).toMatch(/function startPaymentFlow[^\n]*\n\s*if \(isSeatPreview\) return;/);
       expect(checkoutSource).toContain('Show All Seats to pay the full check');
     });
+
+    it('wires Phase 3.1 server-authoritative seat cash and manager cancel routes in CheckoutView', () => {
+      expect(checkoutSource).toContain('/seat-split/settle-cash');
+      expect(checkoutSource).toContain('/seat-split/cancel');
+      expect(checkoutSource).toContain('orderRevision');
+      expect(checkoutSource).toContain('operationId');
+    });
   });
 
   // ----------------------------------------------------------------------------

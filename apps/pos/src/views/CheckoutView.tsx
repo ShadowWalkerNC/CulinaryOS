@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useOrder, useVerifyManagerPin } from '../lib/queries';
+import { useOrder, useSeatSplitProgress, useVerifyManagerPin, type SeatCashReceipt } from '../lib/queries';
 import { usePOSStore } from '../lib/store';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -75,12 +75,32 @@ export function CheckoutView() {
   const [showSplitModal, setShowSplitModal] = useState(false);
   const [showCardCheckout, setShowCardCheckout] = useState(false);
   const [selectedSeatFilter, setSelectedSeatFilter] = useState<number | null>(null);
+  const [seatReceipt, setSeatReceipt] = useState<SeatCashReceipt | null>(null);
+  const [showSplitCancelModal, setShowSplitCancelModal] = useState(false);
+  const [splitCancelPin, setSplitCancelPin] = useState('');
+  const [splitCancelReason, setSplitCancelReason] = useState('Guest cancelled split check');
+  const [splitCancelError, setSplitCancelError] = useState<string | null>(null);
+  const [splitCancelDone, setSplitCancelDone] = useState<{ refundedCents: number } | null>(null);
 
   const qc = useQueryClient();
+  const { data: seatSplitProgress } = useSeatSplitProgress(
+    order?.id ?? null,
+    Boolean(order && order.status !== 'paid' && order.status !== 'voided')
+  );
 
   if (!order) return null;
 
   const isSeatPreview = selectedSeatFilter != null;
+  const selectedServerSeat =
+    selectedSeatFilter != null
+      ? seatSplitProgress?.plan.seats.find((s) => s.seat === selectedSeatFilter) ?? null
+      : null;
+  const selectedSeatPaid =
+    selectedSeatFilter != null && (seatSplitProgress?.paidSeats.includes(selectedSeatFilter) ?? false);
+  const hasPartialSplit =
+    (seatSplitProgress?.paidSeats.length ?? 0) > 0 &&
+    (seatSplitProgress?.remainingCents ?? 0) > 0 &&
+    !seatSplitProgress?.cancelled;
   const rawItems = order.items ?? [];
   const filteredItems = selectedSeatFilter != null 
     ? rawItems.filter((i: any) => (i.seat_number ?? 1) === selectedSeatFilter)
@@ -287,6 +307,97 @@ export function CheckoutView() {
     }
   }
 
+  async function settleSelectedSeatCash() {
+    if (!order || selectedSeatFilter == null || !seatSplitProgress || !selectedServerSeat) return;
+    setDrawerFeedback(null);
+    setPaymentError(null);
+    setProcessing(true);
+    const tenantId = order.tenant_id ?? usePOSStore.getState().tenantId;
+    const API = getApiBase();
+    const tenderedCents =
+      cashAmount >= selectedServerSeat.totalCents ? cashAmount : selectedServerSeat.totalCents;
+    try {
+      const res = await fetch(
+        `${API}/v1/orders/${encodeURIComponent(order.id)}/seat-split/settle-cash`,
+        {
+          method: 'POST',
+          headers: apiHeaders(tenantId),
+          body: JSON.stringify({
+            operationId: `seat-cash-${order.id}-${seatSplitProgress.plan.orderRevision}-s${selectedSeatFilter}`,
+            orderRevision: seatSplitProgress.plan.orderRevision,
+            seat: selectedSeatFilter,
+            tenderedCents,
+          }),
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.error?.message ?? `Seat settlement failed (${res.status})`);
+      }
+      const data = body?.data ?? body;
+      const receipt = data.receipt as SeatCashReceipt;
+      setSeatReceipt(receipt);
+      await qc.invalidateQueries({ queryKey: ['seat-split', order.id] });
+      await qc.invalidateQueries({ queryKey: ['order', order.id] });
+      await qc.invalidateQueries({ queryKey: ['orders'] });
+      window.dispatchEvent(new Event('culinaryos:order-status-changed'));
+      await kickCashDrawer();
+      if (receipt.remainingCents === 0) {
+        setPaid(true);
+      } else {
+        setCashTendered('');
+      }
+    } catch (err: any) {
+      setPaymentError('Seat payment not confirmed: ' + (err?.message ?? err));
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function handleConfirmSplitCancel() {
+    if (!order || !seatSplitProgress) return;
+    const pin = splitCancelPin.trim();
+    if (!pin) {
+      setSplitCancelError('Enter a manager PIN to cancel the partial split');
+      return;
+    }
+    setSplitCancelError(null);
+    setProcessing(true);
+    const tenantId = order.tenant_id ?? usePOSStore.getState().tenantId;
+    const API = getApiBase();
+    try {
+      const res = await fetch(
+        `${API}/v1/orders/${encodeURIComponent(order.id)}/seat-split/cancel`,
+        {
+          method: 'POST',
+          headers: apiHeaders(tenantId),
+          body: JSON.stringify({
+            operationId: `seat-cancel-${order.id}-${seatSplitProgress.plan.orderRevision}`,
+            orderRevision: seatSplitProgress.plan.orderRevision,
+            managerPin: pin,
+            reason: splitCancelReason.trim() || 'Guest cancelled split check',
+          }),
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.error?.message ?? `Cancel failed (${res.status})`);
+      }
+      const data = body?.data ?? body;
+      setSplitCancelDone({ refundedCents: data.cancellation?.refundedCents ?? 0 });
+      setShowSplitCancelModal(false);
+      setSplitCancelPin('');
+      await qc.invalidateQueries({ queryKey: ['seat-split', order.id] });
+      await qc.invalidateQueries({ queryKey: ['order', order.id] });
+      await qc.invalidateQueries({ queryKey: ['orders'] });
+      window.dispatchEvent(new Event('culinaryos:order-status-changed'));
+    } catch (err: any) {
+      setSplitCancelError(err?.message ?? 'Partial split cancellation failed');
+    } finally {
+      setProcessing(false);
+    }
+  }
+
   function startPaymentFlow() {
     if (isSeatPreview) return;
     if (method === 'comp') {
@@ -411,7 +522,7 @@ export function CheckoutView() {
                   <h2 className="text-xl font-black text-[#1f2937] uppercase tracking-wider">
                     {selectedSeatFilter ? `Seat ${selectedSeatFilter} Paid` : 'Transaction Approved'}
                   </h2>
-                  <p className="text-xs text-[#6b7280] font-bold">Paid ${(total / 100).toFixed(2)} via {method.toUpperCase()}</p>
+                  <p className="text-xs text-[#6b7280] font-bold">Paid ${((seatReceipt?.paidCents ?? total) / 100).toFixed(2)} via {method.toUpperCase()}</p>
                   {method === 'comp' && compAuthorizer && (
                     <p className="text-xs text-amber-700 font-bold">Comp authorized by {compAuthorizer}</p>
                   )}
@@ -669,6 +780,22 @@ export function CheckoutView() {
             </div>
           )}
 
+          {selectedServerSeat && (
+            <div className="flex justify-between items-center text-xs bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 font-bold text-[#0f172a]">
+              <span>
+                Server Seat #{selectedServerSeat.seat} ({selectedSeatPaid ? 'PAID' : 'DUE'})
+              </span>
+              <span className="font-mono">${(selectedServerSeat.totalCents / 100).toFixed(2)}</span>
+            </div>
+          )}
+
+          {seatSplitProgress && seatSplitProgress.paidSeats.length > 0 && (
+            <div className="flex justify-between items-center text-xs text-emerald-700 font-bold">
+              <span>Remaining Check Balance</span>
+              <span className="font-mono">${(seatSplitProgress.remainingCents / 100).toFixed(2)}</span>
+            </div>
+          )}
+
           <div className="flex justify-between text-[#1f2937] font-black text-sm border-t border-[#e5e7eb] pt-2.5 uppercase">
             <span>Tender Total ({method.toUpperCase()})</span><span className="font-mono text-[#0f172a] text-base">${(total/100).toFixed(2)}</span>
           </div>
@@ -845,6 +972,39 @@ export function CheckoutView() {
           )}
         </div>
 
+        {seatReceipt && !paid && (
+          <div role="status" className="w-full bg-emerald-50 border-2 border-emerald-300 text-emerald-900 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-1">
+            <p className="font-black uppercase tracking-wider">
+              Seat {seatReceipt.seat} Cash Paid • ${(seatReceipt.paidCents / 100).toFixed(2)}
+            </p>
+            <p>
+              Remaining balance: ${(seatReceipt.remainingCents / 100).toFixed(2)}
+              {seatReceipt.changeCents ? ` • Change due: $${(seatReceipt.changeCents / 100).toFixed(2)}` : ''}
+            </p>
+            {drawerFeedback && !drawerFeedback.kicked && (
+              <p data-testid="manual-drawer-fallback" className="text-amber-800">
+                Open the cash drawer manually: {drawerFeedback.message}
+              </p>
+            )}
+          </div>
+        )}
+
+        {splitCancelDone && (
+          <div role="status" className="w-full bg-amber-50 border-2 border-amber-300 text-amber-900 text-xs font-bold px-4 py-3 rounded-2xl mt-4 space-y-2">
+            <p className="font-black uppercase tracking-wider">
+              Partial Split Cancelled • Refunded ${(splitCancelDone.refundedCents / 100).toFixed(2)}
+            </p>
+            <p>Check has been voided and drawer cash movement reversed.</p>
+            <button
+              type="button"
+              onClick={handleCloseCheckout}
+              className="min-h-[48px] px-4 rounded-xl bg-[#0f172a] text-white font-black uppercase tracking-wider"
+            >
+              Return to Tables
+            </button>
+          </div>
+        )}
+
         {paymentError && (
           <div role="alert" className="w-full bg-red-50 border-2 border-red-200 text-red-800 text-xs font-bold px-4 py-3 rounded-2xl mt-6 flex items-center justify-between gap-3">
             <span>{paymentError}</span>
@@ -852,6 +1012,31 @@ export function CheckoutView() {
           </div>
         )}
         {/* Charge and Submit */}
+        {isSeatPreview && method === 'cash' && selectedServerSeat && !selectedSeatPaid && !seatSplitProgress?.cancelled && (
+          <button
+            type="button"
+            disabled={processing}
+            onClick={() => void settleSelectedSeatCash()}
+            className="w-full min-h-[48px] bg-[#0f172a] hover:bg-slate-800 text-white font-black py-3.5 px-4 rounded-2xl text-sm uppercase tracking-wider transition-all shadow-lg active:scale-[0.97] disabled:opacity-50 mt-4 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2"
+          >
+            <Banknote className="w-5 h-5" />
+            <span>Pay Seat {selectedSeatFilter} Cash • ${(selectedServerSeat.totalCents / 100).toFixed(2)}</span>
+          </button>
+        )}
+        {hasPartialSplit && (
+          <button
+            type="button"
+            disabled={processing}
+            onClick={() => {
+              setSplitCancelPin('');
+              setSplitCancelError(null);
+              setShowSplitCancelModal(true);
+            }}
+            className="w-full min-h-[48px] bg-amber-50 hover:bg-amber-100 text-amber-900 border-2 border-amber-300 font-black py-3 px-4 rounded-2xl text-xs uppercase tracking-wider transition-all active:scale-[0.97] disabled:opacity-50 mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2"
+          >
+            Cancel Partial Split (Manager PIN)
+          </button>
+        )}
         {isSeatPreview && (
           <p className="mt-6 text-sm text-[#4b5563]">
             Seat totals are for reference. Choose Show All Seats to pay the full check.
@@ -936,12 +1121,24 @@ export function CheckoutView() {
                 <div className="space-y-2">
                   {Object.entries(seatTotals).map(([seatNumStr, seatSubtotal]) => {
                     const seatNum = parseInt(seatNumStr, 10);
+                    const serverAlloc = seatSplitProgress?.plan.seats.find((s) => s.seat === seatNum);
+                    const isSeatPaid = seatSplitProgress?.paidSeats.includes(seatNum) ?? false;
                     return (
                       <button key={seatNum}
+                        type="button"
                         onClick={() => { setSelectedSeatFilter(seatNum); setShowSplitModal(false); }}
-                        className="w-full bg-white border border-[#e5e7eb] hover:border-[#0f172a] p-3 rounded-xl flex justify-between items-center text-xs transition-colors">
-                        <span className="font-black text-[#1f2937]">Seat {seatNum} Check</span>
-                        <span className="font-mono font-bold text-[#0f172a]">${(seatSubtotal / 100).toFixed(2)} subtotal →</span>
+                        className="w-full min-h-[48px] bg-white border border-[#e5e7eb] hover:border-[#0f172a] p-3 rounded-xl flex justify-between items-center text-xs transition-colors">
+                        <span className="font-black text-[#1f2937] flex items-center gap-2">
+                          <span>Seat {seatNum} Check</span>
+                          {serverAlloc && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${isSeatPaid ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                              {isSeatPaid ? 'PAID' : 'DUE'}
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-mono font-bold text-[#0f172a]">
+                          ${((serverAlloc?.totalCents ?? seatSubtotal) / 100).toFixed(2)} {serverAlloc ? 'total' : 'subtotal'} →
+                        </span>
                       </button>
                     );
                   })}
@@ -1014,6 +1211,80 @@ export function CheckoutView() {
                 className="w-full min-h-[48px] bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md"
               >
                 Authorize Comp
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manager PIN gate for Partial Seat Split Cancellation */}
+      {showSplitCancelModal && (
+        <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 z-50 animate-fadeIn">
+          <div className="bg-white border border-[#e5e7eb] rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4">
+            <div className="border-b border-[#e5e7eb] pb-3">
+              <span className="text-[10px] text-amber-700 font-black tracking-wider uppercase block">Manager Authorization Required</span>
+              <h3 className="text-base font-black text-[#1f2937] uppercase mt-0.5">Cancel Partial Split</h3>
+              <p className="text-xs text-[#6b7280] mt-1">
+                Reverses settled seat cash in the drawer and voids this check so end-of-day shift close can complete.
+              </p>
+            </div>
+
+            {splitCancelError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700" role="alert">
+                {splitCancelError}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+                Cancellation Reason
+              </label>
+              <input
+                type="text"
+                maxLength={500}
+                value={splitCancelReason}
+                onChange={(e) => setSplitCancelReason(e.target.value)}
+                className="w-full min-h-[48px] bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl px-3 py-2 text-xs font-bold outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-[#475569] uppercase tracking-wider block">
+                Manager Authorization PIN
+              </label>
+              <input
+                type="password"
+                maxLength={8}
+                autoFocus
+                inputMode="numeric"
+                placeholder="Enter Manager PIN"
+                value={splitCancelPin}
+                onChange={(e) => {
+                  setSplitCancelPin(e.target.value);
+                  setSplitCancelError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleConfirmSplitCancel();
+                }}
+                className="w-full min-h-[48px] bg-[#f8fafc] border-2 border-[#cbd5e1] focus:border-[#0f172a] rounded-xl p-3 text-center text-base tracking-widest font-mono font-bold outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSplitCancelModal(false)}
+                className="w-full min-h-[48px] bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155] font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors"
+              >
+                Keep Split
+              </button>
+              <button
+                type="button"
+                disabled={processing}
+                onClick={() => void handleConfirmSplitCancel()}
+                className="w-full min-h-[48px] bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl py-3 text-xs uppercase tracking-wider transition-colors shadow-md disabled:opacity-50"
+              >
+                Confirm Cancel
               </button>
             </div>
           </div>

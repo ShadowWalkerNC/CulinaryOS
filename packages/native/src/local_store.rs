@@ -1549,6 +1549,23 @@ impl LocalStore {
         reason: &str,
     ) -> Result<SeatSplitCancellation, LocalStoreError> {
         let manager = self.authenticate_pin(manager_pin)?;
+        self.cancel_partial_seat_split_by_manager(
+            operation_id,
+            order_id,
+            order_revision,
+            &manager,
+            reason,
+        )
+    }
+
+    pub fn cancel_partial_seat_split_by_manager(
+        &mut self,
+        operation_id: &str,
+        order_id: &str,
+        order_revision: &str,
+        manager: &StaffMember,
+        reason: &str,
+    ) -> Result<SeatSplitCancellation, LocalStoreError> {
         if !manager.role.is_management_or_supervisor() {
             return Err(LocalStoreError::Forbidden("Manager authorization required"));
         }

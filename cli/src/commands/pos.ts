@@ -278,3 +278,89 @@ posCommand
       console.error(chalk.red(`\n✖ Drawer show failed: ${err.message}\n`));
     }
   });
+
+// 14. Inspect Authoritative Server Seat-Split Plan & Balance (Phase 3.1)
+posCommand
+  .command('split-plan <orderId>')
+  .description('Show authoritative seat-split allocations, paid seats, and remaining balance')
+  .option('--tenant <id>', 'Tenant ID')
+  .action(async (orderId, opts) => {
+    try {
+      const res: any = await apiGet(`/v1/orders/${encodeURIComponent(orderId)}/seat-split`, opts.tenant);
+      const data = res?.data ?? res;
+      const paid = new Set<number>(data.paidSeats ?? []);
+      const seats = data.plan?.seats ?? [];
+      console.log(chalk.bold(`\nSeat Split Plan — Order ${orderId} (rev: ${data.plan?.orderRevision})`));
+      console.log(table([
+        ['Seat', 'Subtotal (c)', 'Tax (c)', 'Total (c)', 'Status'],
+        ...seats.map((s: any) => [s.seat, s.subtotalCents, s.taxCents, s.totalCents, paid.has(s.seat) ? 'PAID' : 'DUE']),
+      ]));
+      console.log(`Remaining balance: ${data.remainingCents}c | Cancelled: ${Boolean(data.cancelled)}\n`);
+    } catch (err: any) {
+      process.exitCode = 1;
+      console.error(chalk.red(`\n✖ Split plan fetch failed: ${err.message}\n`));
+    }
+  });
+
+// 15. Settle One Seat in Cash via Server Seat-Split Plan (Phase 3.1)
+posCommand
+  .command('settle-seat <orderId> <seat> <tenderedCents>')
+  .description('Settle a single seat in cash against the authoritative server split plan')
+  .option('--revision <rev>', 'Pinned order revision (auto-fetched if omitted)')
+  .option('--op-id <id>', 'Idempotency key (generated when omitted)')
+  .option('--tenant <id>', 'Tenant ID')
+  .action(async (orderId, seat, tenderedCents, opts) => {
+    try {
+      let revision: string | undefined = opts.revision;
+      if (!revision) {
+        const planRes: any = await apiGet(`/v1/orders/${encodeURIComponent(orderId)}/seat-split`, opts.tenant);
+        revision = planRes?.data?.plan?.orderRevision ?? planRes?.plan?.orderRevision;
+      }
+      if (!revision) {
+        throw new Error('Could not resolve orderRevision');
+      }
+      const res: any = await apiPost(`/v1/orders/${encodeURIComponent(orderId)}/seat-split/settle-cash`, {
+        operationId: operationId(opts.opId),
+        orderRevision: revision,
+        seat: integerArgument(seat),
+        tenderedCents: integerArgument(tenderedCents),
+      }, opts.tenant);
+      const receipt = res?.data?.receipt ?? {};
+      console.log(chalk.green(`✔ Seat ${receipt.seat ?? seat} settled: paid ${receipt.paidCents}c (change ${receipt.changeCents ?? 0}c, remaining ${receipt.remainingCents}c)`));
+    } catch (err: any) {
+      process.exitCode = 1;
+      console.error(chalk.red(`\n✖ Seat settlement failed: ${err.message}\n`));
+    }
+  });
+
+// 16. Cancel Partial Seat Split with Manager PIN (Phase 3.1)
+posCommand
+  .command('cancel-split <orderId> <reason>')
+  .description('Cancel an unfinished partial seat split with manager PIN')
+  .requiredOption('--pin <managerPin>', 'Manager or owner authorization PIN')
+  .option('--revision <rev>', 'Pinned order revision (auto-fetched if omitted)')
+  .option('--op-id <id>', 'Idempotency key (generated when omitted)')
+  .option('--tenant <id>', 'Tenant ID')
+  .action(async (orderId, reason, opts) => {
+    try {
+      let revision: string | undefined = opts.revision;
+      if (!revision) {
+        const planRes: any = await apiGet(`/v1/orders/${encodeURIComponent(orderId)}/seat-split`, opts.tenant);
+        revision = planRes?.data?.plan?.orderRevision ?? planRes?.plan?.orderRevision;
+      }
+      if (!revision) {
+        throw new Error('Could not resolve orderRevision');
+      }
+      const res: any = await apiPost(`/v1/orders/${encodeURIComponent(orderId)}/seat-split/cancel`, {
+        operationId: operationId(opts.opId),
+        orderRevision: revision,
+        managerPin: String(opts.pin),
+        reason,
+      }, opts.tenant);
+      const cancel = res?.data?.cancellation ?? {};
+      console.log(chalk.yellow(`✔ Partial seat split cancelled on ${orderId}: refunded ${cancel.refundedCents}c`));
+    } catch (err: any) {
+      process.exitCode = 1;
+      console.error(chalk.red(`\n✖ Partial split cancel failed: ${err.message}\n`));
+    }
+  });
