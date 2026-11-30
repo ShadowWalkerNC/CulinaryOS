@@ -60,6 +60,8 @@ export function Station() {
   const [pacingData, setPacingData]               = useState<any[]>([]);
   // Bumped-but-recallable tickets: bumped within RECALL_WINDOW_MS
   const [recentlyBumped, setRecentlyBumped]       = useState<BumpedRecord[]>([]);
+  // In-flight bump ticket IDs, shared by touch and keyboard paths
+  const [bumpPending, setBumpPending]             = useState<Set<string>>(new Set());
   // Recalled tickets that must survive the 2s demo/offline poll, which
   // rebuilds `tickets` wholesale from the mock store
   const [recallKeepAlive, setRecallKeepAlive]     = useState<BumpedRecord[]>([]);
@@ -148,36 +150,50 @@ export function Station() {
   // The bumped ticket is kept in the recall tray for RECALL_WINDOW_MS so an
   // accidental bump can be undone.
   const handleBump = useCallback(async (ticketId: string) => {
-    const doomed = tickets.find(t => t.id === ticketId);
-    const recordBump = () => {
-      if (doomed) {
-        setRecentlyBumped(prev => [
-          ...prev.filter(r => r.ticket.id !== ticketId),
-          { ticket: doomed, bumpedAt: Date.now() },
-        ]);
-      }
-    };
+    if (bumpPending.has(ticketId)) return;
+    setBumpPending(prev => new Set(prev).add(ticketId));
     try {
-      const res = await requestKdsTicketAction(API, ticketId, 'bump', apiHeaders(TENANT_ID));
-      if (!res.ok) throw new Error(`Bump failed: ${res.status}`);
-      recordBump();
-      setTickets(prev => prev.filter(t => t.id !== ticketId));
-    } catch {
-      // Demo / offline fallback only when API unreachable
-      if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
-        bumpDemoTicket(ticketId);
+      const doomed = tickets.find(t => t.id === ticketId);
+      const recordBump = () => {
+        if (doomed) {
+          setRecentlyBumped(prev => [
+            ...prev.filter(r => r.ticket.id !== ticketId),
+            { ticket: doomed, bumpedAt: Date.now() },
+          ].slice(-5));
+        }
+      };
+      try {
+        const res = await requestKdsTicketAction(API, ticketId, 'bump', apiHeaders(TENANT_ID));
+        if (!res.ok) throw new Error(`Bump failed: ${res.status}`);
         recordBump();
         setTickets(prev => prev.filter(t => t.id !== ticketId));
-      } else {
-        showKdsError('Bump failed — ticket kept on screen');
+      } catch {
+        // Demo / offline fallback only when API unreachable
+        if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
+          bumpDemoTicket(ticketId);
+          recordBump();
+          setTickets(prev => prev.filter(t => t.id !== ticketId));
+        } else {
+          showKdsError('Bump failed — ticket kept on screen');
+        }
       }
+    } finally {
+      setBumpPending(prev => {
+        const next = new Set(prev);
+        next.delete(ticketId);
+        return next;
+      });
     }
-  }, [setTickets, tickets]);
+  }, [setTickets, tickets, bumpPending]);
 
   // Restore a recently bumped ticket to the board
   const handleRecall = useCallback((ticketId: string) => {
     const rec = recentlyBumped.find(r => r.ticket.id === ticketId);
     if (!rec) return;
+    if (Date.now() - rec.bumpedAt >= RECALL_WINDOW_MS) {
+      setRecentlyBumped(prev => prev.filter(r => r.ticket.id !== ticketId));
+      return;
+    }
     setRecentlyBumped(prev => prev.filter(r => r.ticket.id !== ticketId));
     setTickets(prev => {
       if (prev.some(t => t.id === ticketId)) return prev;
@@ -224,6 +240,111 @@ export function Station() {
         : prev;
     });
   }, [recallKeepAlive, setTickets]);
+
+  // Bump-bar selection tracks a ticket ID so realtime inserts never move the
+  // ring; the ring follows the selection, defaulting to the oldest bumpable.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    setSelectedId((id) => (id && tickets.some((t) => t.id === id) ? id : null));
+  }, [tickets]);
+  const oldestBumpableId = React.useMemo(() => {
+    const eligible = tickets.filter((t) => t.courseHoldStatus !== 'held' && t.status !== 'voided');
+    let oldest: KitchenTicket | undefined;
+    for (const t of eligible) {
+      if (!oldest || (t.elapsedSeconds ?? 0) > (oldest.elapsedSeconds ?? 0)) oldest = t;
+    }
+    return oldest?.id ?? null;
+  }, [tickets]);
+  const ringId = selectedId ?? oldestBumpableId;
+  useEffect(() => {
+    if (!ringId) return;
+    document
+      .querySelector(`[data-ticket-id="${ringId}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [ringId]);
+
+  // Unified HID bump-bar / D-pad keymap (spec 08 section 2.1): Space bumps
+  // the ring-selected ticket (oldest bumpable by default), 1-8 bump by board
+  // position, R/Backspace recall the latest bump, S/Up/Down cycle stations,
+  // Left/Right move the ring, Menu opens settings. Native Space/Enter
+  // activation on focused controls is preserved; Escape dismisses overlays
+  // and never recalls; repeats never mutate; foreign dialogs own their keys.
+  useEffect(() => {
+    function moveSelection(dir: 1 | -1) {
+      if (tickets.length === 0) return;
+      const idx = selectedId ? tickets.findIndex((t) => t.id === selectedId) : (dir === 1 ? -1 : tickets.length);
+      const next = tickets[Math.max(0, Math.min(tickets.length - 1, idx + dir))];
+      if (next) setSelectedId(next.id);
+    }
+    function cycleStation() {
+      const order = STATIONS.map((s) => s.id);
+      const next = order[(order.indexOf(stationId) + 1) % order.length] ?? 'expo';
+      navigate(`/station/${next}`);
+    }
+    function onKey(e: KeyboardEvent) {
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      const inForeignDialog = !!el?.closest?.('[role="dialog"]');
+      if (e.key === 'Escape') {
+        if (inForeignDialog) return;
+        if (show86Modal) setShow86Modal(false);
+        else if (showSettingsModal) setShowSettingsModal(false);
+        return;
+      }
+      if (inForeignDialog) return;
+      if (showSettingsModal || show86Modal) return;
+      if (!el) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return;
+      const k = e.key;
+      if (k === 'ArrowLeft') {
+        e.preventDefault();
+        moveSelection(-1);
+        return;
+      }
+      if (k === 'ArrowRight') {
+        e.preventDefault();
+        moveSelection(1);
+        return;
+      }
+      if (k === 'ArrowUp' || k === 'ArrowDown' || k === 's' || k === 'S') {
+        e.preventDefault();
+        cycleStation();
+        return;
+      }
+      if (k === 'ContextMenu') {
+        e.preventDefault();
+        setShowSettingsModal(true);
+        return;
+      }
+      if (e.repeat) return;
+      if (tag === 'BUTTON' || tag === 'A') return;
+      if (k === ' ') {
+        e.preventDefault();
+        const current = selectedId ? tickets.find((t) => t.id === selectedId) : undefined;
+        const t = current ?? tickets.find((x) => x.id === oldestBumpableId);
+        if (t) {
+          setSelectedId(t.id);
+          void handleBump(t.id);
+        }
+        return;
+      }
+      if (k >= '1' && k <= '8') {
+        const t = tickets[Number(k) - 1];
+        if (t) {
+          setSelectedId(t.id);
+          if (t.courseHoldStatus !== 'held' && t.status !== 'voided') void handleBump(t.id);
+        }
+        return;
+      }
+      if (k === 'r' || k === 'R' || k === 'Backspace') {
+        if (k === 'Backspace') e.preventDefault();
+        const last = recentlyBumped[recentlyBumped.length - 1];
+        if (last) handleRecall(last.ticket.id);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tickets, selectedId, oldestBumpableId, recentlyBumped, showSettingsModal, show86Modal, handleBump, handleRecall, stationId, navigate]);
 
   // Quick scrap logging with tenant-aware headers (TicketCard falls back to a
   // hardcoded direct API call when this is not provided)
@@ -386,6 +507,13 @@ export function Station() {
 
           <CulinaryAppLauncher activeApp="kds" tone="dark" />
 
+          <div className="hidden lg:flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-400" aria-label="Keyboard shortcuts">
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">Space Bump</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">1-8</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">←→ Select</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">R Recall</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">S Station</kbd>
+          </div>
           <div className="hidden sm:flex items-center gap-1.5 bg-[#141923] border border-[#263248] px-2.5 py-1 rounded-lg text-[10px] text-slate-200 font-semibold">
             <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
             <span className="hidden sm:inline">{error ? 'Demo Mode' : 'Realtime'}</span>
@@ -508,6 +636,8 @@ export function Station() {
             key={t.id}
             ticket={t}
             language={language}
+            selected={t.id === ringId}
+            bumpPending={bumpPending.has(t.id)}
             onBump={handleBump}
             onFire={handleFireCourse}
             onQuickScrap={handleQuickScrap}

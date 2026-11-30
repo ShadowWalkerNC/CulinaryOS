@@ -21,6 +21,11 @@ import {
   resolveCulinaryAppHref,
   type CompactNavigationItem,
 } from '../../packages/ui/src/navigation.ts';
+import {
+  agingBand,
+  bandMeta,
+  formatElapsed,
+} from '../../apps/kds/src/lib/aging.ts';
 
 // ------------------------------------------------------------------------------
 // Helpers & Mathematical Utilities
@@ -56,7 +61,9 @@ export function calculateOklchContrast(l1: number, l2: number): number {
 }
 
 /**
- * Ticket Aging Tier metadata mapping matching KDS TicketCard contract.
+ * Ticket Aging Tier assertions run against the production canonical contract
+ * (apps/kds/src/lib/aging.ts): <8m fresh, 8-15m warning, >=15m critical.
+ * No local threshold mirror: boundary regressions fail here, not in review.
  */
 export type TicketAgingTier = 'fresh' | 'warning' | 'critical';
 
@@ -69,34 +76,14 @@ export interface TicketAgingMeta {
 }
 
 export function evaluateTicketAging(elapsedSeconds: number): TicketAgingMeta {
-  const m = Math.floor(elapsedSeconds / 60).toString().padStart(2, '0');
-  const s = (elapsedSeconds % 60).toString().padStart(2, '0');
-  const formatted = `${m}:${s}`;
-
-  if (elapsedSeconds < 600) {
-    return {
-      tier: 'fresh',
-      badgeVariant: 'success',
-      label: formatted,
-      alertName: 'NORMAL',
-      isFlashing: false,
-    };
-  }
-  if (elapsedSeconds < 1200) {
-    return {
-      tier: 'warning',
-      badgeVariant: 'warning',
-      label: formatted,
-      alertName: 'AMBER ALERT',
-      isFlashing: false,
-    };
-  }
+  const band = agingBand(elapsedSeconds);
+  const meta = bandMeta(band);
   return {
-    tier: 'critical',
-    badgeVariant: 'danger',
-    label: formatted,
-    alertName: 'RED ALERT',
-    isFlashing: true,
+    tier: band === 'late' ? 'warning' : band,
+    badgeVariant: meta.badgeVariant,
+    label: formatElapsed(elapsedSeconds),
+    alertName: meta.alertName,
+    isFlashing: meta.isFlashing,
   };
 }
 
@@ -109,6 +96,7 @@ const posAppSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/pos/src/A
 const checkoutSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/pos/src/views/CheckoutView.tsx'), 'utf-8');
 const bumpButtonSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/kds/src/components/BumpButton.tsx'), 'utf-8');
 const ticketCardSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/kds/src/components/TicketCard.tsx'), 'utf-8');
+const kdsAgingSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/kds/src/lib/aging.ts'), 'utf-8');
 const adminAppSource = fs.readFileSync(path.resolve(process.cwd(), 'apps/admin/src/App.tsx'), 'utf-8');
 const tableSource = fs.readFileSync(path.resolve(process.cwd(), 'packages/ui/src/components/Table.tsx'), 'utf-8');
 const floorMap3DSource = fs.readFileSync(path.resolve(process.cwd(), 'packages/ui/src/components/FloorMap3D.tsx'), 'utf-8');
@@ -549,8 +537,8 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
 
     it('4.1.5 verifies ticket card top accent bar reinforces status in high glare', () => {
       expect(ticketCardSource).toContain('topAccentColor');
-      expect(ticketCardSource).toContain('bg-red-600 animate-pulse');
-      expect(ticketCardSource).toContain('bg-amber-500');
+      expect(ticketCardSource).toContain('bg-[#FCA5A5] animate-pulse');
+      expect(ticketCardSource).toContain('bg-[#FDE047]');
     });
   });
 
@@ -574,7 +562,7 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
     });
 
     it('4.2.4 verifies zero layout shift during bumping action using invisible layout box', () => {
-      expect(bumpButtonSource).toContain('loading ? \'invisible\'');
+      expect(bumpButtonSource).toContain('busy ? \'invisible\'');
       expect(bumpButtonSource).toContain('absolute inset-0 flex items-center justify-center');
       expect(bumpButtonSource).toContain('animate-spin');
     });
@@ -590,7 +578,7 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
   // F4.3: KDS Visual Aging Indicators
   // ----------------------------------------------------------------------------
   describe('F4.3: KDS Visual Aging Indicators', () => {
-    it('4.3.1 categorizes tickets < 10 mins (0 to 599s) as fresh with NORMAL status', () => {
+    it('4.3.1 categorizes tickets < 8 mins (0 to 479s) as fresh with NORMAL status', () => {
       const meta = evaluateTicketAging(300);
       expect(meta.tier).toBe('fresh');
       expect(meta.badgeVariant).toBe('success');
@@ -599,20 +587,20 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(meta.label).toBe('05:00');
     });
 
-    it('4.3.2 categorizes tickets 10-20 mins (600 to 1199s) as warning with AMBER ALERT', () => {
+    it('4.3.2 categorizes tickets 8-15 mins (480 to 899s) as warning with RUNNING LATE', () => {
       const meta = evaluateTicketAging(750);
       expect(meta.tier).toBe('warning');
       expect(meta.badgeVariant).toBe('warning');
-      expect(meta.alertName).toBe('AMBER ALERT');
+      expect(meta.alertName).toBe('RUNNING LATE');
       expect(meta.isFlashing).toBe(false);
       expect(meta.label).toBe('12:30');
     });
 
-    it('4.3.3 categorizes tickets >= 20 mins (1200s+) as critical with flashing RED ALERT', () => {
+    it('4.3.3 categorizes tickets >= 15 mins (900s+) as critical with flashing CRITICAL', () => {
       const meta = evaluateTicketAging(1320);
       expect(meta.tier).toBe('critical');
       expect(meta.badgeVariant).toBe('danger');
-      expect(meta.alertName).toBe('RED ALERT');
+      expect(meta.alertName).toBe('CRITICAL');
       expect(meta.isFlashing).toBe(true);
       expect(meta.label).toBe('22:00');
     });
@@ -622,9 +610,15 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(evaluateTicketAging(65).label).toBe('01:05');
     });
 
-    it('4.3.5 verifies animate-pulse class on red alert text in TicketCard.tsx', () => {
-      expect(ticketCardSource).toContain('text-red-500 font-black animate-pulse');
-      expect(ticketCardSource).toContain('RED ALERT');
+    it('4.3.5 verifies TicketCard consumes the canonical aging contract', () => {
+      expect(ticketCardSource).toContain('agingBand');
+      expect(ticketCardSource).toContain('bandMeta');
+      expect(ticketCardSource).toContain('BAND_TEXT');
+      expect(ticketCardSource).toContain('BAND_STRIP');
+      expect(kdsAgingSource).toContain("'text-[#FCA5A5] font-black animate-pulse'");
+      expect(kdsAgingSource).toContain("'CRITICAL'");
+      expect(kdsAgingSource).toContain('AGING_WARNING_FROM_SECS = 480');
+      expect(kdsAgingSource).toContain('AGING_CRITICAL_FROM_SECS = 900');
     });
   });
 
@@ -646,9 +640,9 @@ describe('Tier 1: Feature Coverage (F1.1 - F5.5)', () => {
       expect(isPacingUrgent).toBe(true);
     });
 
-    it('4.4.3 sets urgent pacing top accent bar to bg-red-600 animate-pulse in TicketCard', () => {
+    it('4.4.3 sets urgent pacing top accent bar to bg-[#FCA5A5] animate-pulse in TicketCard', () => {
       expect(ticketCardSource).toContain('isPacingUrgent');
-      expect(ticketCardSource).toContain('bg-red-600 animate-pulse');
+      expect(ticketCardSource).toContain('bg-[#FCA5A5] animate-pulse');
     });
 
     it('4.4.4 verifies course hold status disables standard bump button', () => {
@@ -1049,20 +1043,20 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       expect(meta.label).toBe('00:00');
     });
 
-    it('2.5.2 ticket at 599s returns fresh; at 600s transitions to warning', () => {
-      const freshMeta = evaluateTicketAging(599);
-      const warnMeta = evaluateTicketAging(600);
+    it('2.5.2 ticket at 479s returns fresh; at 480s transitions to warning', () => {
+      const freshMeta = evaluateTicketAging(479);
+      const warnMeta = evaluateTicketAging(480);
       expect(freshMeta.tier).toBe('fresh');
       expect(warnMeta.tier).toBe('warning');
-      expect(warnMeta.alertName).toBe('AMBER ALERT');
+      expect(warnMeta.alertName).toBe('RUNNING LATE');
     });
 
-    it('2.5.3 ticket at 1199s returns warning; at 1200s transitions to critical', () => {
-      const warnMeta = evaluateTicketAging(1199);
-      const critMeta = evaluateTicketAging(1200);
+    it('2.5.3 ticket at 899s returns warning; at 900s transitions to critical', () => {
+      const warnMeta = evaluateTicketAging(899);
+      const critMeta = evaluateTicketAging(900);
       expect(warnMeta.tier).toBe('warning');
       expect(critMeta.tier).toBe('critical');
-      expect(critMeta.alertName).toBe('RED ALERT');
+      expect(critMeta.alertName).toBe('CRITICAL');
       expect(critMeta.isFlashing).toBe(true);
     });
 
@@ -1198,7 +1192,7 @@ describe('Tier 3: Cross-Feature Pairwise Combinations', () => {
     expect(bumpButtonSource).toContain('hover:bg-emerald-700'); // State 2: Hover
     expect(bumpButtonSource).toContain('focus-visible:ring-2'); // State 3: Focus-Visible
     expect(bumpButtonSource).toContain('active:scale-[0.96]'); // State 4: Active spring
-    expect(bumpButtonSource).toContain('loading ? \'invisible\''); // State 5: Loading zero-shift
+    expect(bumpButtonSource).toContain('busy ? \'invisible\''); // State 5: Loading zero-shift
     expect(bumpButtonSource).toContain('cursor-not-allowed opacity-60'); // State 6: Disabled
   });
 
@@ -1267,8 +1261,8 @@ describe('Tier 4: Real-World Application Scenarios', () => {
     let c2Status: 'held' | 'cooking' | 'ready' = 'held';
     let elapsedSeconds = 0;
 
-    // 2. Course 1 is cooking; timer reaches 8 mins (480s, Fresh tier)
-    elapsedSeconds = 480;
+    // 2. Course 1 is cooking; timer at 7:59 (479s, Fresh tier, just under 8m)
+    elapsedSeconds = 479;
     let meta = evaluateTicketAging(elapsedSeconds);
     expect(meta.tier).toBe('fresh');
 

@@ -19,10 +19,22 @@ import {
   getApiBase,
   type SupportedLanguage,
 } from '@culinaryos/shared';
+import {
+  BAND_STRIP,
+  BAND_TEXT,
+  HOLD_ALERT_SECS,
+  HOLD_URGENT_SECS,
+  agingBand,
+  bandMeta,
+  formatElapsed,
+  type AgingBand,
+} from '../lib/aging';
 
 interface Props {
   ticket: KitchenTicket;
   language?: SupportedLanguage;
+  selected?: boolean;
+  bumpPending?: boolean;
   onBump: (ticketId: string) => Promise<void>;
   onFire?: (ticketId: string) => Promise<void>;
   onQuickScrap?: (payload: {
@@ -33,38 +45,22 @@ interface Props {
   }) => Promise<void>;
 }
 
-/** Returns color + alert status based on elapsed seconds: <10m green, 10-20m amber, >20m crimson */
+/** Canonical aging bands from lib/aging.ts: <8m fresh, 8–15m late, >=15m critical. */
 function getTimerMeta(secs: number): {
   badgeVariant: 'success' | 'warning' | 'danger';
   textColor: string;
   label: string;
   alertName: string;
+  band: AgingBand;
 } {
-  const m = Math.floor(secs / 60).toString().padStart(2, '0');
-  const s = (secs % 60).toString().padStart(2, '0');
-  const formatted = `${m}:${s}`;
-
-  if (secs < 600) {
-    return {
-      badgeVariant: 'success',
-      textColor: 'text-emerald-500 font-bold',
-      label: formatted,
-      alertName: 'NORMAL',
-    };
-  }
-  if (secs < 1200) {
-    return {
-      badgeVariant: 'warning',
-      textColor: 'text-amber-500 font-bold',
-      label: formatted,
-      alertName: 'AMBER ALERT',
-    };
-  }
+  const band = agingBand(secs);
+  const meta = bandMeta(band);
   return {
-    badgeVariant: 'danger',
-    textColor: 'text-red-500 font-black animate-pulse',
-    label: formatted,
-    alertName: 'RED ALERT',
+    badgeVariant: meta.badgeVariant,
+    textColor: BAND_TEXT[band],
+    label: formatElapsed(secs),
+    alertName: meta.alertName,
+    band,
   };
 }
 
@@ -82,6 +78,8 @@ const STATUS_LABEL: Record<string, string> = {
 export function TicketCard({
   ticket,
   language = 'en',
+  selected = false,
+  bumpPending = false,
   onBump,
   onFire,
   onQuickScrap,
@@ -106,20 +104,16 @@ export function TicketCard({
     });
   };
 
-  // Multi-course pacing alert: if held and order is >= 12 mins (720s) old
-  const isPacingAlert = isHeld && elapsed >= 720;
-  const isPacingUrgent = isHeld && elapsed >= 900;
+  // Multi-course pacing tiers: held >= 12m warns, held >= 15m is urgent.
+  const isPacingAlert = isHeld && elapsed >= HOLD_ALERT_SECS;
+  const isPacingUrgent = isHeld && elapsed >= HOLD_URGENT_SECS;
 
-  // Accent bar color at top of card
+  // Accent bar: hold tiers win at their escalation points, else the band.
   const topAccentColor = isPacingUrgent
-    ? 'bg-red-600 animate-pulse'
-    : isHeld
-      ? 'bg-amber-500'
-      : elapsed >= 600
-        ? 'bg-red-500'
-        : elapsed >= 300
-          ? 'bg-amber-500'
-          : 'bg-emerald-600';
+    ? 'bg-[#FCA5A5] animate-pulse'
+    : isPacingAlert
+      ? 'bg-[#FDE047]'
+      : BAND_STRIP[timer.band];
 
   async function handleQuickScrapSubmit(
     itemName: string,
@@ -148,13 +142,27 @@ export function TicketCard({
   }
 
   return (
-    <article className="bg-[#0B0E14] border-2 border-[#475569] text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:border-[#98A6BA] hover:shadow-lg">
+    <article
+      data-ticket-id={ticket.id}
+      data-selected={selected || undefined}
+      className={`bg-[#0B0E14] border-2 text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:shadow-lg ${
+        selected
+          ? 'border-amber-400 ring-2 ring-amber-400/60'
+          : 'border-[#475569] hover:border-[#98A6BA]'
+      }`}
+    >
       {/* Top accent indicator strip */}
       <div className={`absolute top-0 left-0 right-0 h-1.5 ${topAccentColor}`} />
 
-      {/* Pacing Alert Warning Banner */}
+      {/* Hold escalation banner: #FDE047/black at >=12m, #FCA5A5/black pulse at >=15m */}
       {isPacingAlert && (
-        <div className="mt-1 px-2.5 py-1.5 bg-red-600 text-white font-black text-[11px] rounded-lg uppercase tracking-wider flex items-center justify-between animate-pulse">
+        <div
+          className={`mt-1 px-2.5 py-1.5 font-black text-[11px] rounded-lg uppercase tracking-wider flex items-center justify-between ${
+            isPacingUrgent
+              ? 'bg-[#FCA5A5] text-slate-950 animate-pulse'
+              : 'bg-[#FDE047] text-slate-950'
+          }`}
+        >
           <div className="flex items-center gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>PACING ALERT: FIRE COURSE {ticket.courseNumber} NOW!</span>
@@ -373,16 +381,18 @@ export function TicketCard({
         <button
           onClick={() => onFire(ticket.id)}
           className={`w-full min-h-[64px] sm:min-h-[72px] h-16 sm:h-20 py-3 px-5 rounded-2xl font-black text-sm sm:text-base uppercase tracking-wider transition-all flex items-center justify-center gap-2.5 border-2 active:scale-[0.97] transition-transform duration-75 ease-out shadow-md mt-2 cursor-pointer ${
-            isPacingAlert
-              ? 'bg-red-600 hover:bg-red-500 text-white border-red-400 animate-pulse'
-              : 'bg-amber-400 hover:bg-amber-300 text-black border-amber-300'
+            isPacingUrgent
+              ? 'bg-[#FCA5A5] hover:bg-[#FCA5A5] text-slate-950 border-[#FCA5A5] animate-pulse'
+              : isPacingAlert
+                ? 'bg-[#FDE047] hover:bg-[#FDE047] text-slate-950 border-[#FDE047]'
+                : 'bg-amber-400 hover:bg-amber-300 text-black border-amber-300'
           }`}
         >
-          <Flame className={`w-5 h-5 ${isPacingAlert ? 'text-white' : 'text-black'}`} />
+          <Flame className="w-5 h-5 text-slate-950" />
           <span>Fire Course {ticket.courseNumber}</span>
         </button>
       ) : (
-        <BumpButton ticketId={ticket.id} disabled={!canBump} onBump={onBump} />
+        <BumpButton ticketId={ticket.id} disabled={!canBump} pending={bumpPending} onBump={onBump} />
       )}
     </article>
   );
