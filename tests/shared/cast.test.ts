@@ -10,13 +10,23 @@ import {
 describe('Cast helpers (Phase 1 menu board)', () => {
   it('resolves an explicit app id first, placeholder when unconfigured', () => {
     expect(resolveCastAppId('ABCDEF12')).toBe('ABCDEF12');
-    const previous = process.env.VITE_CAST_APP_ID;
+    // NOTE: import.meta.env is undefined under node, so the VITE_ middle
+    // path is browser-only and asserted by code inspection (C05r NIT).
+    expect(resolveCastAppId()).toBe(CAST_PLACEHOLDER_APP_ID);
+  });
+
+  it('prefers ?appId= and ?cast= query params over env defaults', () => {
+    const previousWindow = (globalThis as any).window;
     try {
-      delete process.env.VITE_CAST_APP_ID;
+      (globalThis as any).window = { location: { search: '?appId=QUERYAPP1&cast=true' } };
+      expect(resolveCastAppId()).toBe('QUERYAPP1');
+      expect(isCastPilotEnabled()).toBe(true);
+      (globalThis as any).window = { location: { search: '' } };
       expect(resolveCastAppId()).toBe(CAST_PLACEHOLDER_APP_ID);
+      expect(isCastPilotEnabled()).toBe(false);
     } finally {
-      if (previous === undefined) delete process.env.VITE_CAST_APP_ID;
-      else process.env.VITE_CAST_APP_ID = previous;
+      if (previousWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = previousWindow;
     }
   });
 

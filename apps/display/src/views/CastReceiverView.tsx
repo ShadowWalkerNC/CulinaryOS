@@ -49,10 +49,19 @@ export const CastReceiverView: React.FC = () => {
         if (!context) return;
         context.addCustomMessageListener?.(CAST_BOARD_NAMESPACE, (event: any) => {
           // Phase 1 serves the menu board only; the sender may re-point the feed.
+          // Sender input is untrusted: accept http(s) URLs only, never persist
+          // anything else (C05r RISK: untrusted-feed redirect).
           const incoming = event?.data;
           if (typeof incoming?.api === 'string' && incoming.api.length > 0) {
-            client.setApiBase(incoming.api);
-            void loadData();
+            try {
+              const parsed = new URL(incoming.api);
+              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                client.setApiBase(parsed.toString().replace(/\/$/, ''));
+                void loadData();
+              }
+            } catch {
+              // ignore malformed sender URLs; keep the current feed
+            }
           }
         });
         context.addEventListener?.(
@@ -64,7 +73,8 @@ export const CastReceiverView: React.FC = () => {
           () => setCastConnected(false)
         );
         context.start?.();
-        setCastConnected(true);
+        // Connection state comes only from SENDER_CONNECTED events below;
+        // never assume a sender from a started receiver (C05r NIT).
       } catch {
         // Receiver init is best-effort; direct display mode continues.
       }

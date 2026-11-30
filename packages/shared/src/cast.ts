@@ -103,15 +103,26 @@ export function loadCastScript(src: string, globalName: 'cast' | 'chrome'): Prom
   }
   loadedScripts.add(src);
   return new Promise((resolve) => {
+    const fail = () => {
+      // Allow a later retry after transient failures (C05r NIT).
+      loadedScripts.delete(src);
+      resolve(false);
+    };
     try {
       const script = document.createElement('script');
       script.src = src;
       script.async = true;
-      script.onload = () => resolve(Boolean((window as unknown as Record<string, unknown>)[globalName]));
-      script.onerror = () => resolve(false);
+      script.onload = () => {
+        if ((window as unknown as Record<string, unknown>)[globalName]) {
+          resolve(true);
+        } else {
+          fail();
+        }
+      };
+      script.onerror = () => fail();
       document.head.appendChild(script);
     } catch {
-      resolve(false);
+      fail();
     }
   });
 }

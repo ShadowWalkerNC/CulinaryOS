@@ -162,7 +162,9 @@ displayCommand
   .option('--board <board>', 'Cast board (pilot scope: menu)', 'menu')
   .option('--display-url <url>', 'Display app base URL (receiver host)', 'http://localhost:5181')
   .option('--app-id <id>', 'Registered Cast receiver application ID')
-  .option('--tenant <id>', 'Tenant ID')
+  .option('--api <url>', 'Feed API base baked into the receiver URL')
+  .option('--feed-tenant <id>', 'Tenant baked into the receiver URL')
+  .option('--tenant <id>', 'Tenant ID for the feed probe')
   .action(async (opts) => {
     // NOTE: duplicates buildCastReceiverUrl from @culinaryos/shared/cast to
     // avoid adding a workspace dependency to the CLI. Keep the two in sync.
@@ -172,6 +174,8 @@ displayCommand
       }
       const base = String(opts.displayUrl).replace(/\/$/, '');
       const params = new URLSearchParams({ board: opts.board });
+      if (opts.api) params.set('api', String(opts.api));
+      if (opts.feedTenant) params.set('tenant', String(opts.feedTenant));
       if (opts.appId) params.set('appId', String(opts.appId));
       const receiverUrl = `${base}/cast/receiver?${params.toString()}`;
       console.log(chalk.bold.hex('#F59E0B')('\nGoogle Cast Menu Board (pilot):'));

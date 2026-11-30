@@ -34,9 +34,10 @@ mobile sender SDKs, Cast Connect / installed Android TV apps.
    `VITE_CAST_ENABLED=true` on the admin build. Without a registered app ID
    both surfaces say so and sessions fail closed.
 4. Verify the feed before casting:
-   `culinary display cast --board menu --display-url https://<display-host>`.
+   `culinary display cast --board menu --display-url https://<display-host> [--app-id …] [--api …] [--feed-tenant …]`.
    It prints the receiver URL and fails nonzero when the menu feed is empty
-   or unreachable.
+   or unreachable. Untrusted sender URLs are rejected: the receiver only
+   accepts http(s) feed URLs.
 
 ## Physical acceptance trial (mandatory, NOT RUN)
 
