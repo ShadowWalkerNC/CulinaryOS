@@ -106,7 +106,7 @@ const STATUS_THEME: Record<TableStatus, { bg: string; border: string; text: stri
     bg: 'bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25',
     border: 'border-amber-500 ring-2 ring-amber-400/40',
     text: 'text-amber-950 dark:text-amber-200',
-    badge: 'bg-amber-600 text-white',
+    badge: 'bg-amber-500 text-slate-950',
     ring: 'ring-amber-500/50',
     dot: 'bg-amber-500',
   },

@@ -175,7 +175,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setThemeOverride(theme === 'dark' ? 'light' : 'dark')}
-            className="min-h-[48px] min-w-[48px] bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97]"
+            className="min-h-[48px] min-w-[48px] bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold px-2.5 py-1.5 rounded-xl text-xs hidden sm:flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97]"
             title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           >

@@ -734,7 +734,7 @@ export function CheckoutView() {
                 {selectedSeatFilter ? `Seat ${selectedSeatFilter} Summary` : 'Ticket Summary'}
               </h2>
               {selectedSeatFilter != null && (
-                <button onClick={() => setSelectedSeatFilter(null)} className="text-[10px] font-black text-foreground uppercase underline min-h-[44px]">
+                <button onClick={() => setSelectedSeatFilter(null)} className="text-[10px] font-black text-foreground uppercase underline min-h-[48px]">
                   Show All Seats
                 </button>
               )}
@@ -870,7 +870,7 @@ export function CheckoutView() {
           {/* Scan to Pay QR Code Flow */}
           {method === 'scan' && (
             <div className="space-y-3 animate-fadeIn bg-gradient-to-b from-muted/60 to-card p-5 rounded-2xl border-2 border-border text-center shadow-xs">
-              {/* QR stays on paper white in both themes so guest phones scan reliably. */}
+              {/* QR placeholder stays on paper white in both themes for contrast; the icon is decorative with no payment payload, so scan fidelity is unverified. */}
               <div className="bg-white p-3.5 border border-[#e5e7eb] rounded-2xl inline-block shadow-inner">
                 <QrCode className="w-32 h-32 text-[#0f172a]" />
               </div>
@@ -1332,7 +1332,7 @@ export function CheckoutView() {
               )}
               {stripeSimState === 'timeout' && (
                 <>
-                  <h3 className="text-base font-black text-amber-600 dark:text-amber-400 uppercase">Reader Timeout</h3>
+                  <h3 className="text-base font-black text-amber-700 dark:text-amber-400 uppercase">Reader Timeout</h3>
                   <p className="text-xs text-muted-foreground px-4 leading-relaxed">No card was presented in time. Try triggering checkout again.</p>
                 </>
               )}

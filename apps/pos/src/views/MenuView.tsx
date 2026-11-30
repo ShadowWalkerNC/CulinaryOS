@@ -445,7 +445,7 @@ export function MenuView() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search dishes, pizzas, steaks, cocktails, desserts..."
-              className="w-full bg-muted/40 border border-border focus-visible:border-foreground focus-visible:bg-card outline-none rounded-xl pl-10 pr-9 py-2.5 text-xs text-foreground font-semibold transition-all shadow-inner"
+              className="w-full bg-muted/40 border border-border focus-visible:border-foreground focus-visible:bg-card outline-none rounded-xl pl-10 pr-12 py-2.5 text-xs text-foreground font-semibold transition-all shadow-inner"
             />
             {searchQuery && (
               <Button
@@ -540,12 +540,12 @@ export function MenuView() {
                               }],
                             });
                           }}
-                          className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-muted hover:bg-amber-500 hover:text-slate-950 text-muted-foreground border border-border active:scale-[0.95] transition-all flex items-center gap-1 cursor-pointer"
+                          className="group/chip text-[10px] font-semibold px-2.5 py-1 rounded-full bg-muted hover:bg-amber-500 hover:text-slate-950 text-muted-foreground border border-border active:scale-[0.95] transition-all flex items-center gap-1 cursor-pointer"
                           title={`Quick add ${item.name} with ${qm.name}`}
                         >
                           <span>{qm.name}</span>
                           {((qm.price_adjustment_cents ?? qm.price_adjustment ?? qm.priceAdjustmentCents ?? qm.priceAdjustment ?? 0) > 0) && (
-                            <span className="font-mono tabular-nums text-muted-foreground group-hover:text-slate-800">+${((qm.price_adjustment_cents ?? qm.price_adjustment ?? qm.priceAdjustmentCents ?? qm.priceAdjustment ?? 0) / 100).toFixed(2)}</span>
+                            <span className="font-mono tabular-nums text-muted-foreground group-hover/chip:text-slate-800">+${((qm.price_adjustment_cents ?? qm.price_adjustment ?? qm.priceAdjustmentCents ?? qm.priceAdjustment ?? 0) / 100).toFixed(2)}</span>
                           )}
                         </Button>
                       ))}
