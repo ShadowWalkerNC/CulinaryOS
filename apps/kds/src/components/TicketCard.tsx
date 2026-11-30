@@ -20,9 +20,12 @@ import {
   type SupportedLanguage,
 } from '@culinaryos/shared';
 import {
+  BAND_STRIP,
+  BAND_TEXT,
   HOLD_ALERT_SECS,
   HOLD_URGENT_SECS,
   agingBand,
+  bandMeta,
   formatElapsed,
   type AgingBand,
 } from '../lib/aging';
@@ -31,6 +34,7 @@ interface Props {
   ticket: KitchenTicket;
   language?: SupportedLanguage;
   selected?: boolean;
+  bumpPending?: boolean;
   onBump: (ticketId: string) => Promise<void>;
   onFire?: (ticketId: string) => Promise<void>;
   onQuickScrap?: (payload: {
@@ -41,7 +45,7 @@ interface Props {
   }) => Promise<void>;
 }
 
-/** Canonical aging bands: <8m fresh, 8–14m late, >=15m critical (see lib/aging.ts). */
+/** Canonical aging bands from lib/aging.ts: <8m fresh, 8–15m late, >=15m critical. */
 function getTimerMeta(secs: number): {
   badgeVariant: 'success' | 'warning' | 'danger';
   textColor: string;
@@ -50,39 +54,15 @@ function getTimerMeta(secs: number): {
   band: AgingBand;
 } {
   const band = agingBand(secs);
-  const label = formatElapsed(secs);
-  if (band === 'fresh') {
-    return {
-      badgeVariant: 'success',
-      textColor: 'text-[#34D399] font-bold',
-      label,
-      alertName: 'NORMAL',
-      band,
-    };
-  }
-  if (band === 'late') {
-    return {
-      badgeVariant: 'warning',
-      textColor: 'text-[#FBBF24] font-bold',
-      label,
-      alertName: 'RUNNING LATE',
-      band,
-    };
-  }
+  const meta = bandMeta(band);
   return {
-    badgeVariant: 'danger',
-    textColor: 'text-[#FCA5A5] font-black animate-pulse',
-    label,
-    alertName: 'CRITICAL',
+    badgeVariant: meta.badgeVariant,
+    textColor: BAND_TEXT[band],
+    label: formatElapsed(secs),
+    alertName: meta.alertName,
     band,
   };
 }
-
-const BAND_STRIP: Record<AgingBand, string> = {
-  fresh: 'bg-[#34D399]',
-  late: 'bg-[#FBBF24]',
-  critical: 'bg-[#FCA5A5]',
-};
 
 const STATUS_LABEL: Record<string, string> = {
   queued: 'QUEUED',
@@ -99,6 +79,7 @@ export function TicketCard({
   ticket,
   language = 'en',
   selected = false,
+  bumpPending = false,
   onBump,
   onFire,
   onQuickScrap,
@@ -127,11 +108,11 @@ export function TicketCard({
   const isPacingAlert = isHeld && elapsed >= HOLD_ALERT_SECS;
   const isPacingUrgent = isHeld && elapsed >= HOLD_URGENT_SECS;
 
-  // Accent bar color at top of card: hold tiers win, else the canonical band.
+  // Accent bar: hold tiers win at their escalation points, else the band.
   const topAccentColor = isPacingUrgent
-    ? 'bg-red-600 animate-pulse'
-    : isHeld
-      ? 'bg-amber-500'
+    ? 'bg-[#FCA5A5] animate-pulse'
+    : isPacingAlert
+      ? 'bg-[#FDE047]'
       : BAND_STRIP[timer.band];
 
   async function handleQuickScrapSubmit(
@@ -162,6 +143,7 @@ export function TicketCard({
 
   return (
     <article
+      data-ticket-id={ticket.id}
       data-selected={selected || undefined}
       className={`bg-[#0B0E14] border-2 text-white rounded-2xl shadow-md p-5 flex flex-col gap-3 min-w-[320px] max-w-[380px] shrink-0 relative overflow-hidden transition-all hover:shadow-lg ${
         selected
@@ -172,13 +154,13 @@ export function TicketCard({
       {/* Top accent indicator strip */}
       <div className={`absolute top-0 left-0 right-0 h-1.5 ${topAccentColor}`} />
 
-      {/* Pacing Alert Warning Banner: amber at >=12m, red pulse at >=15m */}
+      {/* Hold escalation banner: #FDE047/black at >=12m, #FCA5A5/black pulse at >=15m */}
       {isPacingAlert && (
         <div
           className={`mt-1 px-2.5 py-1.5 font-black text-[11px] rounded-lg uppercase tracking-wider flex items-center justify-between ${
             isPacingUrgent
-              ? 'bg-red-600 text-white animate-pulse'
-              : 'bg-amber-500 text-slate-950'
+              ? 'bg-[#FCA5A5] text-slate-950 animate-pulse'
+              : 'bg-[#FDE047] text-slate-950'
           }`}
         >
           <div className="flex items-center gap-1.5">
@@ -399,16 +381,18 @@ export function TicketCard({
         <button
           onClick={() => onFire(ticket.id)}
           className={`w-full min-h-[64px] sm:min-h-[72px] h-16 sm:h-20 py-3 px-5 rounded-2xl font-black text-sm sm:text-base uppercase tracking-wider transition-all flex items-center justify-center gap-2.5 border-2 active:scale-[0.97] transition-transform duration-75 ease-out shadow-md mt-2 cursor-pointer ${
-            isPacingAlert
-              ? 'bg-red-600 hover:bg-red-500 text-white border-red-400 animate-pulse'
-              : 'bg-amber-400 hover:bg-amber-300 text-black border-amber-300'
+            isPacingUrgent
+              ? 'bg-[#FCA5A5] hover:bg-[#FCA5A5] text-slate-950 border-[#FCA5A5] animate-pulse'
+              : isPacingAlert
+                ? 'bg-[#FDE047] hover:bg-[#FDE047] text-slate-950 border-[#FDE047]'
+                : 'bg-amber-400 hover:bg-amber-300 text-black border-amber-300'
           }`}
         >
-          <Flame className={`w-5 h-5 ${isPacingAlert ? 'text-white' : 'text-black'}`} />
+          <Flame className="w-5 h-5 text-slate-950" />
           <span>Fire Course {ticket.courseNumber}</span>
         </button>
       ) : (
-        <BumpButton ticketId={ticket.id} disabled={!canBump} onBump={onBump} />
+        <BumpButton ticketId={ticket.id} disabled={!canBump} pending={bumpPending} onBump={onBump} />
       )}
     </article>
   );
