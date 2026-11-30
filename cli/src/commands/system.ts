@@ -2,6 +2,7 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { validateAgentOrchestration } from './team';
 
 export const systemCommand = new Command('system')
   .description('System Diagnostics, Port Self-Healing, Tray Manager & Device Discovery');
@@ -368,6 +369,30 @@ function isPlaceholder(val?: string): boolean {
     return allPassed;
   }
 
+  if (subsystem === 'agents') {
+    console.log(chalk.bold.hex('#F97316')('\nCulinaryOS Multi-Agent Team, Skills & Workflow Diagnostic:'));
+    console.log(chalk.gray('Auditing .agents/team-roster.yaml, agent specs, skills, workflows & cross-harness hygiene...\n'));
+
+    const audit = validateAgentOrchestration();
+    for (const chk of audit.checks) {
+      const symbol = chk.ok ? chalk.green('✔ PASS') : chalk.red('✖ FAIL');
+      console.log(`  [${symbol}] ${chalk.bold(chk.name)}`);
+      console.log(`         ${chalk.gray(chk.info)}`);
+    }
+
+    if (audit.ok) {
+      console.log(
+        chalk.bold.green(
+          `\n✔ Agent orchestration verified (${audit.roleCount} roles, ${audit.skillCount} skills, ${audit.workflowCount} workflows).\n`,
+        ),
+      );
+    } else {
+      console.log(chalk.bold.red('\n✖ Agent orchestration audit FAILED.\n'));
+      process.exitCode = 1;
+    }
+    return audit.ok;
+  }
+
   console.log(chalk.bold.hex('#F97316')('\nCulinaryOS System Doctor & Port Health Diagnostic:'));
   console.log(chalk.gray('Checking all 8 core restaurant surface ports...\n'));
 
@@ -385,7 +410,7 @@ function isPlaceholder(val?: string): boolean {
 // 1. System Doctor & Port Scan
 systemCommand
   .command('doctor [subsystem]')
-  .description('Check all ports, background daemons, and system health (or doctor security)')
+  .description('Check ports, security isolation, UI ergonomics, or agent orchestration (security | ui | agents)')
   .option('--tenant <id>', 'Tenant ID for security checks')
   .action(async (subsystem, opts) => {
     await runDoctor(subsystem, opts);

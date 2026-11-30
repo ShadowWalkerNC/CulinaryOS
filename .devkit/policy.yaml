@@ -30,6 +30,8 @@ commands:
     - npx
     - culinaryos-server
     - culinaryos-server.exe
+    - culinaryos-desktop.exe
+    - cargo
 secrets:
   canary_detection: true
   strip_env_in_logs: true

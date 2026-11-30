@@ -37,6 +37,7 @@ import { authCommand } from './commands/auth';
 import { webhooksCommand } from './commands/webhooks';
 import { chefsCommand } from './commands/chefs';
 import { cloudCommand } from './commands/cloud';
+import { teamCommand } from './commands/team';
 
 const program = new Command();
 
@@ -80,11 +81,12 @@ program.addCommand(authCommand);
 program.addCommand(webhooksCommand);
 program.addCommand(chefsCommand);
 program.addCommand(cloudCommand);
+program.addCommand(teamCommand);
 
 // Top-Level Doctor Command (supports: culinary doctor security, culinary doctor ui)
 program
   .command('doctor [subsystem]')
-  .description('Run system health, security posture, or UI ergonomics diagnostics (e.g. culinary doctor security)')
+  .description('Run system health, security posture, UI ergonomics, or agent orchestration diagnostics (e.g. culinary doctor agents)')
   .option('--tenant <id>', 'Tenant ID for security checks')
   .action(async (subsystem, opts) => {
     await runDoctor(subsystem, opts);
