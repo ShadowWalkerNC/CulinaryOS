@@ -274,7 +274,9 @@ export function useRealtimeTickets(stationId: string) {
       const pollApi = async () => {
         try {
           const qs = new URLSearchParams();
-          if (stationId !== 'all' && stationId !== 'expo') qs.set('station', stationId);
+          if (stationId !== 'all' && stationId !== 'expo' && !/^\d+$/.test(stationId)) {
+            qs.set('station', stationId);
+          }
           const res = await fetch(`${API}/v1/kds/tickets?${qs}`, {
             headers: apiHeaders(TENANT_ID),
           });
@@ -319,7 +321,9 @@ export function useRealtimeTickets(stationId: string) {
     async function fetchInitial() {
       try {
         const qs = new URLSearchParams();
-        if (stationId !== 'all' && stationId !== 'expo') qs.set('station', stationId);
+        if (stationId !== 'all' && stationId !== 'expo' && !/^\d+$/.test(stationId)) {
+          qs.set('station', stationId);
+        }
         const res = await fetch(`${API}/v1/kds/tickets?${qs}`, {
           headers: apiHeaders(TENANT_ID),
         });

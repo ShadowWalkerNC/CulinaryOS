@@ -7,10 +7,16 @@ import './index.css';
 
 const queryClient = new QueryClient();
 
+const routerBasename =
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/ops' || window.location.pathname.startsWith('/ops/'))
+    ? '/ops'
+    : '/';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={routerBasename}>
         <App />
       </BrowserRouter>
     </QueryClientProvider>

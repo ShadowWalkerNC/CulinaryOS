@@ -26,17 +26,17 @@ export function AnalyticsBar({ analytics }: Props) {
   ];
 
   return (
-    <footer className="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-[#e5e7eb] px-6 py-2.5 flex justify-center items-center gap-8 shadow-xs z-50 select-none">
+    <footer className="fixed bottom-0 left-0 right-0 bg-[#0B0E14]/95 backdrop-blur-md border-t border-[#263248] px-6 py-2.5 flex justify-center items-center gap-8 shadow-xs z-50 select-none">
       {stats.map((s) => (
         <div key={s.label} className="flex flex-col items-center gap-0.5">
           <span
             className={`font-mono text-base font-black tracking-tight ${
-              s.alert ? 'text-[#d97706]' : 'text-[#0f172a]'
+              s.alert ? 'text-amber-400' : 'text-white'
             }`}
           >
             {s.value}
           </span>
-          <span className="text-[9px] font-bold text-[#6b7280] uppercase tracking-wider">
+          <span className="text-[9px] font-bold text-slate-300 uppercase tracking-wider">
             {s.label}
           </span>
         </div>

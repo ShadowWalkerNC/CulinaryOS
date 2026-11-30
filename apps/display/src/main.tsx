@@ -25,10 +25,16 @@ import { CheeziesPromoView } from './views/cheezies/CheeziesPromoView';
 
 import './index.css';
 
+const routerBasename =
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/display' || window.location.pathname.startsWith('/display/'))
+    ? '/display'
+    : '/';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ErrorBoundary fallbackTitle="CulinaryOS Display Recovery">
-      <BrowserRouter>
+    <ErrorBoundary fallbackTitle="Amber OS Display Recovery">
+      <BrowserRouter basename={routerBasename}>
         <Routes>
           {/* Root auto-router */}
           <Route path="/" element={<DisplayRouter />} />

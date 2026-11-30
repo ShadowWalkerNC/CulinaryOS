@@ -5,11 +5,17 @@ import { ErrorBoundary, ThemeProvider } from '@culinaryos/ui';
 import './index.css';
 import { App } from './App';
 
+const routerBasename =
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/'))
+    ? '/admin'
+    : '/';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ErrorBoundary fallbackTitle="CulinaryOS Admin Recovery">
+    <ErrorBoundary fallbackTitle="Amber OS Admin Recovery">
       <ThemeProvider>
-        <BrowserRouter>
+        <BrowserRouter basename={routerBasename}>
           <App />
         </BrowserRouter>
       </ThemeProvider>

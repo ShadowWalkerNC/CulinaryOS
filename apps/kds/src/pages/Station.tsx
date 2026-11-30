@@ -325,26 +325,26 @@ export function Station() {
   }, [tickets]);
 
   return (
-    <div className="h-screen w-screen bg-[#f8f9fa] text-[#1f2937] font-sans flex flex-col overflow-hidden antialiased select-none">
+    <div className="h-screen w-screen bg-[#000000] text-white font-sans flex flex-col overflow-hidden antialiased select-none">
       {kdsError && (
-        <div role="alert" className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] bg-slate-900 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl border border-slate-700 flex items-center gap-3 max-w-[90%] animate-fadeIn">
+        <div role="alert" className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] bg-[#141923] text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl border border-[#475569] flex items-center gap-3 max-w-[90%] animate-fadeIn">
           <span className="truncate">{kdsError}</span>
-          <button type="button" onClick={() => setKdsError(null)} aria-label="Dismiss kitchen error" className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-full hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white font-black">×</button>
+          <button type="button" onClick={() => setKdsError(null)} aria-label="Dismiss kitchen error" className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-full hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 font-black">×</button>
         </div>
       )}
-      {/* Single Unified KDS Kitchen Navigation Header */}
-      <header className="bg-white border-b border-[#e5e7eb] px-3 sm:px-6 min-h-16 py-2 flex flex-wrap items-center justify-between shrink-0 shadow-xs gap-2">
+      {/* Single Unified Amber OS KDS Kitchen Navigation Header (kds_high_contrast) */}
+      <header className="bg-[#0B0E14] border-b border-[#263248] px-3 sm:px-6 min-h-16 py-2 flex flex-wrap items-center justify-between shrink-0 shadow-xs gap-2 text-white">
         {/* Left: Brand & Station Title */}
         <div className="flex items-center gap-3 shrink-0">
-          <div className="w-8 h-8 rounded-xl bg-[#0f172a] text-white flex items-center justify-center shadow-xs">
+          <div className="w-8 h-8 rounded-xl bg-amber-400 text-black flex items-center justify-center shadow-xs">
             <span className="material-symbols-outlined filled text-[18px]">skillet</span>
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-black text-xs sm:text-sm tracking-tight text-slate-950 uppercase">
-                CulinaryOS KDS
+              <span className="font-black text-xs sm:text-sm tracking-tight text-white uppercase">
+                Amber OS KDS
               </span>
-              <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full border border-slate-200">
+              <span className="text-[10px] font-bold bg-[#141923] text-amber-300 px-2 py-0.5 rounded-full border border-[#263248]">
                 {activeStationLabel} {isExpoPass ? '(Expo Pass)' : ''}
               </span>
             </div>
@@ -357,6 +357,7 @@ export function Station() {
             activeId={stationId}
             onSelect={(station) => navigate(`/station/${station}`)}
             label="KDS stations"
+            tone="dark"
           />
         </div>
 
@@ -367,7 +368,7 @@ export function Station() {
               fetch86Items();
               setShow86Modal(true);
             }}
-            type="button" className="min-h-[48px] flex items-center gap-1.5 bg-rose-50 border border-rose-200 hover:bg-rose-100 px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-700 shadow-xs cursor-pointer transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 active:scale-[0.97]"
+            type="button" className="min-h-[48px] flex items-center gap-1.5 bg-rose-950/80 border border-rose-700/70 hover:bg-rose-900 px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-200 shadow-xs cursor-pointer transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 active:scale-[0.97]"
             title="86 Item Manager"
           >
             <span className="material-symbols-outlined text-[15px]">block</span>
@@ -376,17 +377,17 @@ export function Station() {
 
           <button
             onClick={() => setShowSettingsModal(true)}
-            type="button" className="min-h-[48px] flex items-center gap-1.5 bg-slate-50 border border-slate-200 hover:bg-slate-100 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 shadow-xs cursor-pointer transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 active:scale-[0.97]"
+            type="button" className="min-h-[48px] flex items-center gap-1.5 bg-[#141923] border border-[#263248] hover:bg-[#1C2331] px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-100 shadow-xs cursor-pointer transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97]"
             title="Display & Audio Scale"
           >
             <span className="material-symbols-outlined text-[15px]">tune</span>
             <span className="hidden md:inline">{displaySettings.textScalePercent}%</span>
           </button>
 
-          <CulinaryAppLauncher activeApp="kds" />
+          <CulinaryAppLauncher activeApp="kds" tone="dark" />
 
-          <div className="hidden sm:flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg text-[10px] text-slate-600 font-semibold">
-            <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
+          <div className="hidden sm:flex items-center gap-1.5 bg-[#141923] border border-[#263248] px-2.5 py-1 rounded-lg text-[10px] text-slate-200 font-semibold">
+            <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
             <span className="hidden sm:inline">{error ? 'Demo Mode' : 'Realtime'}</span>
           </div>
         </div>
@@ -446,10 +447,10 @@ export function Station() {
 
       {/* Expo Pass Real-Time Station Status Bar */}
       {isExpoPass && (
-        <section className="bg-white border-b border-[#e5e7eb] px-6 py-2 flex items-center justify-between shadow-2xs shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="text-[10px] font-black text-[#1f2937] uppercase tracking-wider flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[14px] text-[#0f172a]">dashboard</span>
+        <section className="bg-[#0B0E14] border-b border-[#263248] px-6 py-2 flex flex-wrap items-center justify-between gap-2 shadow-2xs shrink-0">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-[10px] font-black text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[14px] text-amber-400">dashboard</span>
               <span>Station Overview:</span>
             </span>
             <div className="flex items-center gap-2 flex-wrap">
@@ -461,43 +462,43 @@ export function Station() {
               ].map((st) => (
                 <span
                   key={st.label}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] text-[10px] font-bold text-[#4b5563]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#141923] border border-[#263248] text-[10px] font-bold text-slate-200"
                 >
-                  <span className="material-symbols-outlined text-[13px] text-[#6b7280]">{st.icon}</span>
+                  <span className="material-symbols-outlined text-[13px] text-slate-400">{st.icon}</span>
                   <span>{st.label}:</span>
-                  <strong className="text-[#0f172a] font-mono">{st.value}</strong>
+                  <strong className="text-white font-mono">{st.value}</strong>
                 </span>
               ))}
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[10px] font-black text-amber-800">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/40 text-[10px] font-black text-amber-300">
                 <span className="material-symbols-outlined text-[13px]">pause_circle</span>
                 <span>Held Courses:</span>
                 <strong className="font-mono">{stationCounts.held}</strong>
               </span>
             </div>
           </div>
-          <div className="text-[10px] font-bold text-[#6b7280] uppercase tracking-wider">
-            Total Active Tickets: <strong className="text-[#0f172a] font-mono">{stationCounts.total}</strong>
+          <div className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">
+            Total Active Tickets: <strong className="text-white font-mono">{stationCounts.total}</strong>
           </div>
         </section>
       )}
 
       {/* Ticket board */}
-      <main className="flex-1 overflow-x-auto overflow-y-hidden flex items-start gap-4 p-6 pb-24 bg-[#f8f9fa]">
+      <main className="flex-1 overflow-x-auto overflow-y-hidden flex items-start gap-4 p-6 pb-24 bg-[#000000]">
         {loading && (
-          <div className="m-auto flex flex-col items-center gap-2 text-[#6b7280]">
-            <span className="material-symbols-outlined text-3xl animate-spin text-[#0f172a]">progress_activity</span>
+          <div className="m-auto flex flex-col items-center gap-2 text-slate-300">
+            <span className="material-symbols-outlined text-3xl animate-spin text-amber-400">progress_activity</span>
             <span className="font-bold text-xs uppercase tracking-wider">Loading kitchen tickets…</span>
           </div>
         )}
         {!loading && tickets.length === 0 && (
-          <div className="m-auto text-center p-8 bg-white border border-[#e5e7eb] rounded-2xl shadow-xs max-w-md">
-            <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto mb-3">
+          <div className="m-auto text-center p-8 bg-[#0B0E14] border-2 border-[#263248] rounded-2xl shadow-xs max-w-md">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center justify-center mx-auto mb-3">
               <span className="material-symbols-outlined text-2xl">check_circle</span>
             </div>
-            <h3 className="font-black text-sm text-[#1f2937] uppercase tracking-wide">
+            <h3 className="font-black text-sm text-white uppercase tracking-wide">
               All Clear — No Active Tickets
             </h3>
-            <p className="text-xs text-[#6b7280] mt-1">
+            <p className="text-xs text-slate-300 mt-1">
               Station {activeStationLabel} is currently clear. New orders will appear here automatically in real time.
             </p>
           </div>
@@ -554,19 +555,19 @@ export function Station() {
 
       {/* KDS Kitchen Display & Audio Quick Settings Modal */}
       {showSettingsModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-[#e5e7eb] pb-3">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[#121824] border border-[#263248] text-white rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-[#263248] pb-3">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-[20px] text-[#0f172a]">tune</span>
-                <h3 className="text-sm font-black text-[#0f172a] uppercase tracking-wider">
-                  KDS Display & Sound Settings
+                <span className="material-symbols-outlined text-[20px] text-amber-400">tune</span>
+                <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                  KDS Display &amp; Sound Settings
                 </h3>
               </div>
               <button
                 onClick={() => setShowSettingsModal(false)}
                 aria-label="Close settings"
-                className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-xl text-[#9ca3af] hover:text-[#0f172a] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 active:scale-[0.97] transition-all"
+                className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-[#1E283D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97] transition-all"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -574,7 +575,7 @@ export function Station() {
 
             {/* Text Scale / Big Screen Mode */}
             <div className="space-y-2">
-              <label className="text-xs font-black text-[#0f172a] uppercase tracking-wider block">
+              <label className="text-xs font-black text-slate-200 uppercase tracking-wider block">
                 Screen Scale ({displaySettings.textScalePercent}%)
               </label>
               <div className="grid grid-cols-3 gap-2">
@@ -599,12 +600,12 @@ export function Station() {
                       }}
                       className={`p-3 rounded-xl border text-left transition-all ${
                         isSelected
-                          ? 'border-[#0f172a] bg-[#0f172a] text-white shadow-xs'
-                          : 'border-[#e5e7eb] bg-[#f8f9fa] text-[#1f2937] hover:border-[#9ca3af]'
+                          ? 'border-amber-400 bg-amber-400 text-black shadow-xs'
+                          : 'border-[#263248] bg-[#1A2233] text-slate-100 hover:border-slate-500'
                       }`}
                     >
                       <span className="text-xs font-black block">{s.label}</span>
-                      <span className={`text-[10px] block mt-0.5 ${isSelected ? 'text-gray-300' : 'text-[#6b7280]'}`}>
+                      <span className={`text-[10px] block mt-0.5 ${isSelected ? 'text-black/80' : 'text-slate-400'}`}>
                         {s.desc}
                       </span>
                     </button>
@@ -614,8 +615,8 @@ export function Station() {
             </div>
 
             {/* Audio Alerts & Contrast Toggles */}
-            <div className="space-y-2 border-t border-[#e5e7eb] pt-3">
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#e5e7eb] bg-[#f8f9fa] cursor-pointer hover:bg-slate-100">
+            <div className="space-y-2 border-t border-[#263248] pt-3">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#263248] bg-[#1A2233] cursor-pointer hover:bg-[#1E283D]">
                 <input
                   type="checkbox"
                   checked={displaySettings.kdsAlertSounds}
@@ -624,15 +625,15 @@ export function Station() {
                     setDisplaySettings(updated);
                     saveLocalSettings({ display: updated });
                   }}
-                  className="w-4 h-4 rounded text-[#0f172a]"
+                  className="w-4 h-4 rounded accent-amber-500"
                 />
                 <div>
-                  <span className="text-xs font-bold text-[#0f172a] block">Audio Chime on Order Arrival</span>
-                  <span className="text-[10px] text-[#6b7280]">Play sound whenever POS sends tickets</span>
+                  <span className="text-xs font-bold text-white block">Audio Chime on Order Arrival</span>
+                  <span className="text-[10px] text-slate-400">Play sound whenever POS sends tickets</span>
                 </div>
               </label>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#e5e7eb] bg-[#f8f9fa] cursor-pointer hover:bg-slate-100">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#263248] bg-[#1A2233] cursor-pointer hover:bg-[#1E283D]">
                 <input
                   type="checkbox"
                   checked={displaySettings.contrastMode === 'high-contrast-oled'}
@@ -644,11 +645,11 @@ export function Station() {
                     setDisplaySettings(updated);
                     saveLocalSettings({ display: updated });
                   }}
-                  className="w-4 h-4 rounded text-[#0f172a]"
+                  className="w-4 h-4 rounded accent-amber-500"
                 />
                 <div>
-                  <span className="text-xs font-bold text-[#0f172a] block">High Contrast Kitchen Mode</span>
-                  <span className="text-[10px] text-[#6b7280]">Enhanced black borders and bold badges</span>
+                  <span className="text-xs font-bold text-white block">High Contrast Kitchen Mode</span>
+                  <span className="text-[10px] text-slate-400">Enhanced black borders and bold badges</span>
                 </div>
               </label>
             </div>
@@ -656,7 +657,7 @@ export function Station() {
             <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setShowSettingsModal(false)}
-                className="px-4 py-2 bg-[#0f172a] text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-xs"
+                className="min-h-[48px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-[#090D16] font-black text-xs uppercase tracking-wider rounded-xl shadow-xs cursor-pointer"
               >
                 Close Settings
               </button>
@@ -667,24 +668,24 @@ export function Station() {
 
       {/* 86 Inventory Countdown Management Modal */}
       {show86Modal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white border border-[#e5e7eb] rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-4 text-slate-900 animate-slideIn max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#e5e7eb] pb-3">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[#121824] border border-[#263248] rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-4 text-white animate-slideIn max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#263248] pb-3">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-[22px] text-red-600">inventory_2</span>
+                <span className="material-symbols-outlined text-[22px] text-rose-400">inventory_2</span>
                 <div>
-                  <h3 className="text-sm font-black text-[#0f172a] uppercase tracking-wider">
-                    Kitchen 86 & Countdown Board
+                  <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                    Kitchen 86 &amp; Countdown Board
                   </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Live portion decrementing & automatic 86 status lock.
+                  <p className="text-[11px] text-slate-400">
+                    Live portion decrementing &amp; automatic 86 status lock.
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setShow86Modal(false)}
                 aria-label="Close 86 board"
-                className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-xl text-[#9ca3af] hover:text-[#0f172a] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 active:scale-[0.97] transition-all"
+                className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-[#1E283D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97] transition-all"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -694,29 +695,29 @@ export function Station() {
               {items86.map((item) => (
                 <div
                   key={item.id}
-                  className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 transition"
+                  className="flex items-center justify-between p-3 rounded-xl border border-[#263248] bg-[#1A2233] hover:bg-[#1E283D] transition"
                 >
                   <div>
-                    <span className="font-bold text-xs text-slate-900 block">{item.name}</span>
-                    <span className="text-[10px] text-slate-500 uppercase tracking-wide">
+                    <span className="font-bold text-xs text-white block">{item.name}</span>
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wide">
                       Station: {item.station || 'Hot Line'}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1">
+                    <div className="flex items-center gap-1 bg-[#090D16] border border-[#263248] rounded-lg p-1">
                       <button
                         onClick={() => handleSet86Count(item.id, Math.max(0, (item.countRemaining ?? 0) - 1))}
-                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-base font-bold text-slate-700 hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 active:scale-[0.97] transition-all"
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-base font-bold text-slate-200 hover:bg-[#1E283D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97] transition-all"
                       >
                         -
                       </button>
-                      <span className="w-8 text-center font-mono font-bold text-xs">
+                      <span className="w-8 text-center font-mono font-bold text-xs text-white">
                         {item.countRemaining != null ? item.countRemaining : '∞'}
                       </span>
                       <button
                         onClick={() => handleSet86Count(item.id, (item.countRemaining ?? 0) + 1)}
-                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-base font-bold text-slate-700 hover:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 active:scale-[0.97] transition-all"
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-base font-bold text-slate-200 hover:bg-[#1E283D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97] transition-all"
                       >
                         +
                       </button>
@@ -724,10 +725,10 @@ export function Station() {
 
                     <button
                       onClick={() => handleToggle86(item.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase transition ${
+                      className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-black uppercase transition ${
                         item.is86
                           ? 'bg-red-600 text-white shadow-xs'
-                          : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30'
                       }`}
                     >
                       {item.is86 ? "86'D" : 'AVAILABLE'}
@@ -740,7 +741,7 @@ export function Station() {
             <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setShow86Modal(false)}
-                className="px-4 py-2 bg-[#0f172a] text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-xs"
+                className="min-h-[48px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-[#090D16] font-black text-xs uppercase tracking-wider rounded-xl shadow-xs cursor-pointer"
               >
                 Done
               </button>

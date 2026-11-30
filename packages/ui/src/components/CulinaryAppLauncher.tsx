@@ -70,7 +70,7 @@ export function CulinaryAppLauncher({
         aria-haspopup="dialog"
         aria-expanded={open}
         className={cn(
-          'min-h-[48px] min-w-[48px] rounded-xl border px-3 text-xs font-bold transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 active:scale-[0.97] flex items-center justify-center gap-1.5',
+          'min-h-[48px] min-w-[48px] rounded-xl border px-3 text-xs font-bold transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 active:scale-[0.97] flex items-center justify-center gap-1.5',
           toneClasses[tone],
           className,
         )}
@@ -82,16 +82,16 @@ export function CulinaryAppLauncher({
 
       <SheetContent
         side="bottom"
-        aria-label="CulinaryOS application launcher"
-        className="max-h-[88vh] rounded-t-3xl border-slate-200 bg-white p-0 text-slate-900"
+        aria-label="Amber OS application launcher"
+        className="max-h-[88vh] rounded-t-3xl border-[#263248] bg-[#121824] p-0 text-slate-100"
       >
-        <div className="mx-auto mt-3 h-1.5 w-12 rounded-full bg-slate-200" aria-hidden="true" />
+        <div className="mx-auto mt-3 h-1.5 w-12 rounded-full bg-slate-700" aria-hidden="true" />
         <SheetHeader className="px-5 pt-4 pr-14">
-          <SheetTitle className="text-sm font-black uppercase tracking-wider text-slate-950">
-            CulinaryOS applications
+          <SheetTitle className="text-sm font-black uppercase tracking-wider text-white">
+            Amber OS applications
           </SheetTitle>
-          <SheetDescription className="text-xs text-slate-500">
-            Choose a CulinaryOS workspace.
+          <SheetDescription className="text-xs text-slate-400">
+            Choose an Amber OS workspace.
           </SheetDescription>
         </SheetHeader>
         <div className="max-h-[64vh] space-y-5 overflow-y-auto px-4 pb-6">
@@ -100,7 +100,7 @@ export function CulinaryAppLauncher({
             if (groupApps.length === 0) return null;
             return (
               <section key={group} aria-label={groupLabels[group]}>
-                <h3 className="mb-2 px-1 text-[10px] font-black uppercase tracking-[0.14em] text-slate-500">
+                <h3 className="mb-2 px-1 text-[10px] font-black uppercase tracking-[0.14em] text-slate-400">
                   {groupLabels[group]}
                 </h3>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -115,19 +115,28 @@ export function CulinaryAppLauncher({
                         href={resolveCulinaryAppHref(app.id)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => setOpen(false)}
+                        onClick={(event) => {
+                          if (typeof window !== 'undefined' && window.self !== window.top) {
+                            event.preventDefault();
+                            window.parent.postMessage(
+                              { type: 'amberos:switch-surface', appId: app.id },
+                              window.location.origin,
+                            );
+                          }
+                          setOpen(false);
+                        }}
                         aria-current={isActive ? 'page' : undefined}
                         className={cn(
-                          'min-h-[82px] rounded-2xl border p-3.5 text-left transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 active:scale-[0.97] flex items-start gap-3 relative',
+                          'min-h-[82px] rounded-2xl border p-3.5 text-left transition-colors transition-transform duration-75 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 active:scale-[0.97] flex items-start gap-3 relative',
                           isActive
-                            ? 'border-orange-500/80 bg-slate-900 text-white shadow-md ring-1 ring-orange-500/50'
-                            : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 hover:border-slate-300',
+                            ? 'border-amber-500/80 bg-[#090D16] text-white shadow-md ring-1 ring-amber-500/50'
+                            : 'border-[#263248] bg-[#1A2233] text-slate-100 hover:bg-[#1E283D] hover:border-slate-500',
                         )}
                       >
                         <span
                           className={cn(
                             'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl',
-                            isActive ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' : 'bg-slate-100 text-slate-700',
+                            isActive ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' : 'bg-[#090D16] text-slate-300 border border-[#263248]',
                           )}
                         >
                           <Icon className="h-5 w-5" aria-hidden="true" />
@@ -136,12 +145,12 @@ export function CulinaryAppLauncher({
                           <span className="flex items-center justify-between gap-1.5">
                             <span className="truncate text-xs font-black">{app.label}</span>
                             {isActive && (
-                              <span className="rounded-full bg-orange-500 text-white px-2 py-0.5 text-[9px] font-black uppercase tracking-wider shrink-0 shadow-xs">
+                              <span className="rounded-full bg-amber-500 text-[#090D16] px-2 py-0.5 text-[9px] font-black uppercase tracking-wider shrink-0 shadow-xs">
                                 Active Workspace
                               </span>
                             )}
                           </span>
-                          <span className={cn('mt-0.5 block text-[11px] leading-snug', isActive ? 'text-slate-300' : 'text-slate-500')}>
+                          <span className={cn('mt-0.5 block text-[11px] leading-snug', isActive ? 'text-slate-300' : 'text-slate-400')}>
                             {app.description}
                           </span>
                           {telemetry && (
