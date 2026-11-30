@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useDevice } from '../../context/DeviceContext';
 import { useAuth } from '../../context/AuthContext';
@@ -6,7 +6,8 @@ import { DesktopSidebar } from './DesktopSidebar';
 import { TabletHeaderNav } from './TabletHeaderNav';
 import { MobileBottomNav } from './MobileBottomNav';
 import { MobileQuickActionsSheet } from './MobileQuickActionsSheet';
-import { CulinaryAppLauncher, Bell, Sparkles, LogOut, Search } from '@culinaryos/ui';
+import { CommandPalette } from './CommandPalette';
+import { CulinaryAppLauncher, Bell, Sparkles, LogOut, Search, Store } from '@culinaryos/ui';
 
 interface ResponsiveShellProps {
   children: React.ReactNode;
@@ -17,7 +18,20 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
   const { effectiveDevice, previewMode } = useDevice();
   const { session, logout } = useAuth();
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const location = useLocation();
+
+  // M01-05: global Cmd/Ctrl+K toggles the command palette on every device.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const activeProfile = typeof window !== 'undefined' ? (localStorage.getItem('culinaryos_active_profile') || 'cheezies') : 'cheezies';
   const locationName = activeProfile === 'cheezies' ? 'Cheezies Gourmet — Ohio Pilot Unit #01' : 'Alley Katz & Half Baked — Unit #01 Downtown';
@@ -51,17 +65,18 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
 
             {/* Center: Command Bar Quick Jump (⌘K) */}
             <div className="flex-1 max-w-md mx-6">
-              <div className="relative flex items-center w-full">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Open command palette"
+                className="relative flex items-center w-full h-12 min-h-[48px] pl-9 pr-14 rounded-lg bg-[#0a0e16] border border-slate-800 hover:border-amber-500/60 text-slate-500 text-xs transition-colors active:scale-[0.99] cursor-pointer"
+              >
                 <Search className="w-4 h-4 absolute left-3 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder="Search apps, recipes, shifts..."
-                  className="w-full h-9 pl-9 pr-14 rounded-lg bg-[#0a0e16] border border-slate-800 text-slate-200 placeholder:text-slate-500 text-xs focus:outline-none focus:border-amber-500/80 transition-colors"
-                />
+                <span className="font-medium">Search modules...</span>
                 <kbd className="absolute right-2.5 px-1.5 py-0.5 rounded bg-[#1c2028] border border-slate-700 text-slate-400 text-[10px] font-mono font-bold">
                   ⌘K
                 </kbd>
-              </div>
+              </button>
             </div>
 
             {/* Right: Station Mode, Apps Launcher & User Profile */}
@@ -136,6 +151,7 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
             <div className="max-w-7xl mx-auto">{children}</div>
           </main>
         </div>
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       </div>
     );
   }
@@ -146,10 +162,11 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
 
     const content = (
       <div className="min-h-screen bg-[#0f131c] text-slate-100 flex flex-col font-sans antialiased select-none">
-        <TabletHeaderNav />
+        <TabletHeaderNav onOpenPalette={() => setPaletteOpen(true)} />
         <main className="flex-1 p-5 md:p-6 max-w-5xl w-full mx-auto overflow-y-auto">
           {children}
         </main>
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       </div>
     );
 
@@ -166,51 +183,45 @@ export function ResponsiveShell({ children, onOpenOnboarding }: ResponsiveShellP
     return content;
   }
 
-  // Mobile Viewport Gate: Admin is Desktop & Tablet Only
+  // Mobile Shell Layout: unlocked <768px admin per D12 Defect 1 —
+  // compact header + full module content + bottom nav + quick actions.
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 text-center font-sans antialiased select-none">
-      <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
-        <div className="w-16 h-16 rounded-2xl bg-orange-600/20 text-orange-400 border border-orange-500/30 flex items-center justify-center mx-auto shadow-inner">
-          <span className="material-symbols-outlined text-[32px]">devices</span>
+    <div className="min-h-screen bg-[#0f131c] text-slate-100 flex flex-col font-sans antialiased select-none">
+      <header className="bg-[#181c24] border-b border-slate-800 px-4 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-md">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+            <Store className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-extrabold text-xs text-slate-100 truncate">{locationName}</p>
+            <p className="text-[10px] text-slate-400 font-medium">Admin Mobile</p>
+          </div>
         </div>
-
-        <div>
-          <span className="text-[10px] font-mono bg-slate-800 text-orange-400 font-bold px-2.5 py-1 rounded-full border border-slate-700 uppercase tracking-wider">
-            Tablet & Desktop Workstation Only
-          </span>
-          <h2 className="text-xl font-black text-white uppercase tracking-wider mt-3">
-            CulinaryOS Admin Console
-          </h2>
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-            Administrative management, reporting matrices, and scheduling are engineered exclusively for <strong>iPad, tablet terminals (≥768px)</strong>, and <strong>desktop workstations</strong>.
-          </p>
-        </div>
-
-        <div className="space-y-3 pt-2">
-          <a
-            href="http://localhost:5172"
-            className="w-full py-3 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all"
-          >
-            <span>Switch to Mobile POS Terminal</span>
-          </a>
-
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              const deviceCtx = (window as any).__setAdminPreviewMode;
-              if (deviceCtx) deviceCtx('tablet');
-              else window.location.reload();
-            }}
-            className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-bold text-xs uppercase tracking-wider transition-all"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            className="min-h-[48px] min-w-[48px] rounded-xl bg-[#262a33] hover:bg-[#323742] text-slate-200 border border-slate-700/60 flex items-center justify-center active:scale-[0.97] transition-all cursor-pointer"
           >
-            Force Tablet Layout
+            <Search className="w-5 h-5 text-amber-400" />
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            aria-label="Sign out"
+            className="min-h-[48px] min-w-[48px] rounded-xl bg-[#262a33] hover:bg-red-500/20 text-slate-300 hover:text-red-400 border border-slate-700 hover:border-red-500/40 flex items-center justify-center active:scale-[0.97] transition-all cursor-pointer"
+          >
+            <LogOut className="w-5 h-5" />
           </button>
         </div>
-
-        <div className="pt-2 text-[10px] text-slate-500 font-mono">
-          Minimum viewport width: 768px • iOS / iPadOS / macOS / Windows
-        </div>
-      </div>
+      </header>
+      <main className="flex-1 overflow-y-auto p-4 pb-24 w-full">
+        {children}
+      </main>
+      <MobileBottomNav onOpenQuickActions={() => setQuickActionsOpen(true)} />
+      <MobileQuickActionsSheet isOpen={quickActionsOpen} onClose={() => setQuickActionsOpen(false)} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );
 }

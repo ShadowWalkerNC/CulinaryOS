@@ -358,16 +358,18 @@ export function MobileOperationsPage() {
             </button>
             <button
               type="button"
-              onClick={() => alert('Exporting HACCP tamper-proof audit log PDF...')}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#262a33] hover:bg-[#31353e] text-slate-100 font-bold text-xs border border-slate-700/60 transition-all cursor-pointer shadow-sm active:scale-[0.97]"
+              disabled
+              title="Audit PDF export is not connected"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#262a33] text-slate-500 font-bold text-xs border border-slate-700/60 shadow-sm opacity-60 cursor-not-allowed"
             >
-              <FileText className="w-4 h-4 text-amber-400" />
+              <FileText className="w-4 h-4" />
               <span>Export Audit PDF</span>
             </button>
             <button
               type="button"
-              onClick={() => alert(`Shift signed off by ${session?.displayName || 'Supervisor'}`)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-all cursor-pointer shadow-md active:scale-[0.97]"
+              disabled
+              title="Shift sign-off is not connected"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 text-slate-500 font-bold text-xs border border-slate-700 shadow-md opacity-60 cursor-not-allowed"
             >
               <ShieldCheck className="w-4 h-4" />
               <span>Supervisor Sign-off</span>
@@ -809,10 +811,11 @@ export function MobileOperationsPage() {
 
             <button
               type="button"
-              onClick={() => alert('Morning log sealed and written to immutable tamper-proof audit trail.')}
-              className="w-full py-2.5 rounded-xl bg-[#262a33] hover:bg-[#31353e] text-white font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition-colors cursor-pointer"
+              disabled
+              title="Audit-trail sealing is not connected"
+              className="w-full py-2.5 rounded-xl bg-slate-800 text-slate-500 font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 opacity-60 cursor-not-allowed"
             >
-              <FileText className="w-4 h-4 text-amber-400" />
+              <FileText className="w-4 h-4" />
               <span>Finalize &amp; Seal Morning Log</span>
             </button>
           </div>

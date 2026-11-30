@@ -222,7 +222,7 @@ export function ToolsPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-black text-foreground uppercase tracking-wider">
-            Addons, Tools & Ecosystem Hub
+            Extensions & Marketplace
           </h1>
           <p className="text-xs text-muted-foreground mt-1 font-medium">
             Expand CulinaryOS with built-in culinary calculators, marketing tools, visual themes, and community extensions.

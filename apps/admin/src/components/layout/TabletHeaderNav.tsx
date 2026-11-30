@@ -19,9 +19,10 @@ import {
   ShieldCheck,
   Radio,
   LogOut,
+  Search,
 } from '@culinaryos/ui';
 
-export function TabletHeaderNav() {
+export function TabletHeaderNav({ onOpenPalette }: { onOpenPalette: () => void }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
   const { session, logout } = useAuth();
@@ -41,7 +42,8 @@ export function TabletHeaderNav() {
     { to: '/reports', label: 'Financials & P&L', icon: <TrendingUp className="w-5 h-5" /> },
     { to: '/operations', label: 'Shift Checklists & Approvals', icon: <ClipboardList className="w-5 h-5" /> },
     { to: '/scheduling', label: 'Roster & Scheduling', icon: <Clock className="w-5 h-5" /> },
-    { to: '/tools', label: 'Floor Map & Hardware Routing', icon: <LayoutGrid className="w-5 h-5" /> },
+    { to: '/reservations', label: 'Reservations Book', icon: <ClipboardList className="w-5 h-5" /> },
+    { to: '/displays', label: 'Displays & Signage', icon: <LayoutGrid className="w-5 h-5" /> },
     { to: '/menu', label: 'Menu & Recipes', icon: <UtensilsCrossed className="w-5 h-5" /> },
     { to: '/pantry', label: 'Pantry & Par Levels', icon: <Package className="w-5 h-5" /> },
     { to: '/purchasing', label: 'Purchasing & Vendors', icon: <ShoppingCart className="w-5 h-5" /> },
@@ -50,6 +52,9 @@ export function TabletHeaderNav() {
     { to: '/roles', label: 'RBAC Roles & Matrix', icon: <ShieldCheck className="w-5 h-5" /> },
     { to: '/health', label: 'System Health & Repair', icon: <Activity className="w-5 h-5" /> },
     { to: '/integrations', label: 'Integrations Hub', icon: <Radio className="w-5 h-5" /> },
+    { to: '/interagency/consent', label: 'Data Sharing Consents', icon: <ShieldCheck className="w-5 h-5" /> },
+    { to: '/campaigns', label: 'Campaign Studio', icon: <Activity className="w-5 h-5" /> },
+    { to: '/tools', label: 'Extensions & Marketplace', icon: <LayoutGrid className="w-5 h-5" /> },
     { to: '/settings', label: 'Settings & Tax Routing', icon: <Settings className="w-5 h-5" /> },
   ];
 
@@ -101,9 +106,17 @@ export function TabletHeaderNav() {
           })}
         </nav>
 
-        {/* Right: Quick Floor Status Pill */}
+        {/* Right: Command palette + Quick Floor Status Pill */}
         <div className="flex items-center gap-2">
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenPalette}
+            aria-label="Open command palette"
+            className="min-h-[48px] min-w-[48px] rounded-xl bg-[#262a33] hover:bg-[#323742] text-slate-200 border border-slate-700/60 flex items-center justify-center active:scale-[0.97] transition-all cursor-pointer"
+          >
+            <Search className="w-5 h-5 text-amber-400" />
+          </button>
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold hidden sm:flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span>Floor: 84% Capacity</span>
           </div>

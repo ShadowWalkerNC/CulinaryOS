@@ -1,76 +1,140 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   X,
   Flame,
-  KeyRound,
-  Trash2,
-  Bell,
   CheckCircle2,
   AlertTriangle,
   RotateCcw,
+  Package,
+  Users,
+  Tv,
+  Search,
 } from '@culinaryos/ui';
+import { apiHeaders, getApiBase } from '@culinaryos/shared';
+
+const API = getApiBase();
+
+interface MenuStockItem {
+  id: string;
+  name?: string;
+  label?: string;
+  title?: string;
+  status?: string;
+  available?: boolean;
+  is86?: boolean;
+}
 
 interface MobileQuickActionsSheetProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+function itemName(item: MenuStockItem): string {
+  return item.name ?? item.label ?? item.title ?? item.id;
+}
+
+function isEightySixed(item: MenuStockItem): boolean {
+  if (item.status !== undefined) return item.status === '86';
+  if (item.is86 !== undefined) return item.is86;
+  if (item.available !== undefined) return !item.available;
+  return false;
+}
+
 export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsSheetProps) {
+  const navigate = useNavigate();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusKind, setStatusKind] = useState<'success' | 'error'>('success');
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [itemSearch, setItemSearch] = useState('');
-  const [mockItems, setMockItems] = useState([
-    { id: '1', name: 'Wagyu Ribeye 12oz', is86: false, category: 'Mains' },
-    { id: '2', name: 'Maine Lobster Risotto', is86: true, category: 'Mains' },
-    { id: '3', name: 'Truffle Pommes Frites', is86: false, category: 'Sides' },
-    { id: '4', name: 'Pacific Oysters (Dozen)', is86: false, category: 'Raw Bar' },
-    { id: '5', name: 'Chocolate Soufflé', is86: false, category: 'Desserts' },
-  ]);
+  const [items, setItems] = useState<MenuStockItem[]>([]);
+  const [loading86, setLoading86] = useState(false);
+  const [error86, setError86] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    async function load() {
+      setLoading86(true);
+      setError86(null);
+      try {
+        const res = await fetch(`${API}/v1/menu/items`, { headers: apiHeaders() });
+        if (!res.ok) throw new Error(`Server returned ${res.status}`);
+        const body = await res.json();
+        if (!cancelled) setItems(Array.isArray(body?.data) ? body.data : []);
+      } catch (err: any) {
+        if (!cancelled) {
+          setError86(err?.message ?? 'Could not reach the workstation.');
+          setItems([]);
+        }
+      } finally {
+        if (!cancelled) setLoading86(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const toggle86 = (id: string, name: string) => {
-    setMockItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, is86: !item.is86 } : item))
-    );
-    setStatusMessage(`Updated 86 status for "${name}"`);
-    setTimeout(() => setStatusMessage(null), 3000);
-  };
-
-  const triggerDrawerKick = () => {
-    setStatusMessage('Cash Drawer DK Port Kick pulse sent via ESC/POS (Star/Epson)');
+  function flash(message: string, kind: 'success' | 'error' = 'success') {
+    setStatusMessage(message);
+    setStatusKind(kind);
     setTimeout(() => setStatusMessage(null), 3500);
-  };
+  }
 
-  const triggerManagerAlert = () => {
-    setStatusMessage('Manager on Duty notified: "Floor assistance requested at Table 14"');
-    setTimeout(() => setStatusMessage(null), 3500);
-  };
+  async function toggle86(item: MenuStockItem) {
+    setTogglingId(item.id);
+    try {
+      const res = await fetch(`${API}/v1/kds/86-items/${encodeURIComponent(item.id)}/toggle-86`, {
+        method: 'POST',
+        headers: apiHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || body?.ok !== true) throw new Error(body?.error?.message ?? `Server returned ${res.status}`);
+      const updated = body?.data;
+      setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, ...updated } : it)));
+      flash(`Updated 86 status for "${itemName(item)}"`);
+    } catch (err: any) {
+      flash(err?.message ?? 'Toggle failed. Nothing was changed.', 'error');
+    } finally {
+      setTogglingId(null);
+    }
+  }
 
-  const filteredItems = mockItems.filter((item) =>
-    item.name.toLowerCase().includes(itemSearch.toLowerCase())
+  function go(to: string) {
+    onClose();
+    navigate(to);
+  }
+
+  const filteredItems = items.filter((item) =>
+    itemName(item).toLowerCase().includes(itemSearch.toLowerCase())
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 backdrop-blur-xs transition-opacity animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 backdrop-blur-xs transition-opacity animate-fadeIn">
       {/* Backdrop tap to close */}
       <div className="absolute inset-0" onClick={onClose} />
 
       {/* Touch Bottom Sheet (Thumb Zone) */}
-      <div className="relative w-full max-w-lg bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 overflow-hidden max-h-[85vh] flex flex-col z-10 animate-scaleUp">
+      <div className="relative w-full max-w-lg bg-[#121824] rounded-t-3xl shadow-2xl border-t border-slate-700/60 overflow-hidden max-h-[85vh] flex flex-col z-10 animate-scaleUp">
         {/* Drag Handle Indicator */}
-        <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
+        <div className="w-12 h-1.5 bg-slate-700 rounded-full mx-auto mt-3 shrink-0" />
 
         {/* Header */}
-        <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="font-bold text-slate-900 text-base">Quick Operational Actions</h3>
-            <p className="text-xs text-slate-500">Fast day-to-day restaurant floor triggers</p>
+            <h3 className="font-bold text-slate-100 text-base">Quick Operational Actions</h3>
+            <p className="text-xs text-slate-400">Live workstation actions and shortcuts</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors min-h-[36px] min-w-[36px]"
+            aria-label="Close quick actions"
+            className="min-h-[48px] min-w-[48px] rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -78,8 +142,18 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
 
         {/* Status Toast inside sheet */}
         {statusMessage && (
-          <div className="mx-4 my-2 px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2 animate-fadeIn font-medium">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <div
+            className={`mx-4 my-2 px-3 py-2 border text-xs rounded-xl flex items-center gap-2 animate-fadeIn font-medium ${
+              statusKind === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-300'
+            }`}
+          >
+            {statusKind === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            )}
             <span>{statusMessage}</span>
           </div>
         )}
@@ -93,139 +167,156 @@ export function MobileQuickActionsSheet({ isOpen, onClose }: MobileQuickActionsS
               onClick={() => setActiveAction(activeAction === '86' ? null : '86')}
               className={`min-h-[48px] p-3 rounded-2xl border text-left flex flex-col justify-between transition-all active:scale-[0.97] ${
                 activeAction === '86'
-                  ? 'border-red-500 bg-red-50 text-red-950 ring-2 ring-red-300'
-                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-900'
+                  ? 'border-red-500 bg-red-500/15 text-red-100 ring-2 ring-red-500/40'
+                  : 'border-slate-700/60 bg-slate-800/50 hover:bg-slate-800 text-slate-100'
               }`}
             >
               <div className="flex items-center justify-between w-full mb-1">
-                <span className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-red-500/15 text-red-400 flex items-center justify-center">
                   <Flame className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-red-200 text-red-800">
-                  Instant
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-red-500/15 text-red-300">
+                  Live KDS
                 </span>
               </div>
               <span className="font-bold text-xs">86 / Un-86 Item</span>
-              <span className="text-[10px] text-slate-500">Live POS & KDS sync</span>
+              <span className="text-[10px] text-slate-400">Real-time availability toggle</span>
             </button>
 
             <button
               type="button"
-              onClick={triggerDrawerKick}
-              className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-900 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
+              onClick={() => go('/pantry')}
+              className="min-h-[48px] p-3 rounded-2xl border border-slate-700/60 bg-slate-800/50 hover:bg-slate-800 text-slate-100 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
             >
               <div className="flex items-center justify-between w-full mb-1">
-                <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
-                  <KeyRound className="w-4 h-4" />
+                <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
+                  <Package className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-200 text-amber-800">
-                  Drawer
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300">
+                  Stock
                 </span>
               </div>
-              <span className="font-bold text-xs">Kick Cash Drawer</span>
-              <span className="text-[10px] text-slate-500">DK Port pulse (24V)</span>
+              <span className="font-bold text-xs">Pantry & Waste</span>
+              <span className="text-[10px] text-slate-400">Par levels and variance</span>
             </button>
 
             <button
               type="button"
-              onClick={triggerManagerAlert}
-              className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-900 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
+              onClick={() => go('/staff')}
+              className="min-h-[48px] p-3 rounded-2xl border border-slate-700/60 bg-slate-800/50 hover:bg-slate-800 text-slate-100 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
             >
               <div className="flex items-center justify-between w-full mb-1">
-                <span className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
-                  <Bell className="w-4 h-4" />
+                <span className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center">
+                  <Users className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-blue-200 text-blue-800">
-                  Floor
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300">
+                  Team
                 </span>
               </div>
-              <span className="font-bold text-xs">Call Manager</span>
-              <span className="text-[10px] text-slate-500">Push to MOD device</span>
+              <span className="font-bold text-xs">Staff Roster</span>
+              <span className="text-[10px] text-slate-400">Find the manager on duty</span>
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                setStatusMessage('Waste logged: 1.5kg Prime Beef Trim logged to Kitchen Waste');
-                setTimeout(() => setStatusMessage(null), 3000);
-              }}
-              className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-900 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
+              onClick={() => go('/displays')}
+              className="min-h-[48px] p-3 rounded-2xl border border-slate-700/60 bg-slate-800/50 hover:bg-slate-800 text-slate-100 text-left flex flex-col justify-between transition-all active:scale-[0.97]"
             >
               <div className="flex items-center justify-between w-full mb-1">
-                <span className="w-8 h-8 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center">
-                  <Trash2 className="w-4 h-4" />
+                <span className="w-8 h-8 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center">
+                  <Tv className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-purple-200 text-purple-800">
-                  Waste
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-purple-500/15 text-purple-300">
+                  Screens
                 </span>
               </div>
-              <span className="font-bold text-xs">Quick Waste Log</span>
-              <span className="text-[10px] text-slate-500">Record scrap / spoilage</span>
+              <span className="font-bold text-xs">Displays</span>
+              <span className="text-[10px] text-slate-400">Signage and wallboards</span>
             </button>
           </div>
 
-          {/* 86ing Search and Toggles */}
+          {/* 86ing Search and Toggles (live workstation data) */}
           {activeAction === '86' && (
-            <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2 animate-fadeIn">
+            <div className="bg-slate-800/50 p-3 rounded-2xl border border-slate-700/60 space-y-2 animate-fadeIn">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">Search Menu Items to 86</span>
-                <span className="text-[10px] text-slate-500">Tap to toggle availability</span>
+                <span className="text-xs font-bold text-slate-100">Search Menu Items to 86</span>
+                <span className="text-[10px] text-slate-400">Tap to toggle availability</span>
               </div>
-              <input
-                type="text"
-                placeholder="Type item name..."
-                value={itemSearch}
-                onChange={(e) => setItemSearch(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-red-400 focus:outline-none"
-              />
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pt-1">
-                {filteredItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between p-2 rounded-xl bg-white border border-slate-200 text-xs"
-                  >
-                    <div>
-                      <span className="font-medium text-slate-900">{item.name}</span>
-                      <span className="text-[10px] text-slate-400 block">{item.category}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggle86(item.id, item.name)}
-                      className={`min-h-[48px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-[0.97] flex items-center gap-1.5 ${
-                        item.is86
-                          ? 'bg-red-600 text-white shadow-xs'
-                          : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                      }`}
-                    >
-                      {item.is86 ? (
-                        <>
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>86'd</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Available</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                ))}
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Type item name..."
+                  value={itemSearch}
+                  onChange={(e) => setItemSearch(e.target.value)}
+                  className="w-full min-h-[48px] pl-9 pr-3 py-2 bg-[#0a0e16] border border-slate-700/60 rounded-xl text-xs font-semibold text-slate-100 placeholder:text-slate-500 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                />
               </div>
+              {loading86 && (
+                <p className="text-xs text-slate-400 font-semibold text-center py-3">Loading live items…</p>
+              )}
+              {error86 && !loading86 && (
+                <p role="alert" className="text-xs text-red-300 font-semibold text-center py-3">
+                  {error86} Nothing was changed.
+                </p>
+              )}
+              {!loading86 && !error86 && (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pt-1">
+                  {filteredItems.length === 0 && (
+                    <p className="text-xs text-slate-500 font-semibold text-center py-3">
+                      No items match. The list shows live workstation data only.
+                    </p>
+                  )}
+                  {filteredItems.map((item) => {
+                    const eightySixed = isEightySixed(item);
+                    const busy = togglingId !== null;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between p-2 rounded-xl bg-[#0a0e16] border border-slate-800 text-xs gap-2"
+                      >
+                        <span className="font-medium text-slate-100 truncate">{itemName(item)}</span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void toggle86(item)}
+                          className={`min-h-[48px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-[0.97] flex items-center gap-1.5 shrink-0 disabled:opacity-50 ${
+                            eightySixed
+                              ? 'bg-red-600 text-white shadow-xs'
+                              : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30'
+                          }`}
+                        >
+                          {eightySixed ? (
+                            <>
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>86'd</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Available</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Bottom Safety padding for iPhone home indicator */}
-        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+        <div className="p-4 bg-[#0f131c] border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
           <span className="flex items-center gap-1.5">
             <RotateCcw className="w-3.5 h-3.5" />
-            Audit logged with staff PIN
+            Changes apply instantly
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-slate-900 text-white rounded-xl font-bold min-h-[48px] active:scale-[0.97]"
+            className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl font-bold min-h-[48px] active:scale-[0.97]"
           >
             Done
           </button>
