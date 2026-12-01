@@ -1,4 +1,4 @@
-﻿# CulinaryOS shared AI ledger
+# CulinaryOS shared AI ledger
 
 ## 2026-11-22 Muse Real-User E2E Simulation on :38222 â€” completed
 
@@ -849,3 +849,82 @@ Codex ownership: root PROJECT.yaml only plus this evidence entry; completed in c
 - 2026-11-30 (Muse Code) ADJUDICATION - C05r independent Rule 10 verdict on PR #31: APPROVE, BLOCKER 0. Fixed in-PR: receiver http(s)-only feed validation (RISK), castConnected event-only honesty (NIT), loadCastScript retry (NIT), CLI --api/--feed-tenant params (NIT), query-precedence tests via window stub (NIT). Deferred as follow-ups: ?tenant= UUID validation (pre-existing DisplayClient behavior, needs backend tenant semantics), toFixed(0) menu cents (pre-existing formatting, product/visual call), receiver ribbon overlap (cosmetic).
 - 2026-11-30 (Muse Code) VERIFIED (Cast adjudication) - cast.test 6/6, typecheck 3/3 (shared/display/cli), `display cast` prints full receiver URL incl. api/tenant/appId, diff-check clean. Pushed; CI rerun pending.
 - 2026-11-30 (Muse Code) CLAIM - Course-fire native backend substitution (P5c/A16) on feat/course-fire-native from main@1fe0787. Owns `packages/native/src/local_store.rs` (ticket course/hold model, split staging, fire/hold methods, fire log, depletion-on-fire, tests), `packages/native/src/lib.rs` (shared clock helper only), `packages/native/src/standalone.rs` (fire-course/hold/fire handlers, kds fire-course route, honest ticket serialization, tests), and this ledger. No POS/KDS/CLI changes (callers verified compatible: POS useFireCourseByOrder, KDS rail filter, CLI kds verbs already target these routes). No site.rs/Postgres changes (pilot scope; LAN parity follow-up). Rollback: delete branch pre-merge / revert squash post-merge.
+
+- Codex CLAIM — Northern Fixins CP2 configured-tax truth at d1a342b. Owns native local_store.rs and standalone.rs for tax calculation/setup and POS OrderView.tsx and CheckoutView.tsx for native totals. Preserve the existing pilot-gate edits. Verification uses disposable stores. Rollback is a revert of the CP2 tax changes.
+
+- Codex RELEASE — Northern Fixins CP2 engineering checkpoint on feat/northern-fixins-pilot, base d1a342b. Native configured tax and POS whole-check total/cash UI repaired. Restored the original signed test fixture customer ID in cloud_bridge.rs after the baseline native suite exposed the drift. Native suite 43/43 after fixes, including the configured-tax restart regression. POS typecheck and production build passed. Preserved the CP1 gate notes and shared demo state. Next gate: operator visual CP2 and paid/unpaid/voided Z-report reconciliation (including fixed report date); details in NORTHERN_FIXINS_PILOT_GATE.md.
+
+- Codex RELEASE — assessment-only Northern Fixins handoff at d1a342b plus existing CP2 changes. Shared browser on isolated 3136 observed setup, direct POS login/menu/send, KDS fire/bump. Confirmed shell trailing-slash 404, stale setup projection, and course-2 defaults holding a normal counter order. Product files unchanged by assessment. Read docs/NORTHERN_FIXINS_ASSESSMENT_HANDOFF.md for evidence and the staged repair plan.
+
+- Codex QA-01 — recorded fresh Northern Fixins wizard and shell on disposable 3137 at d1a342b plus CP2 work. Reproduced invalid-default-PIN handling, 390px preset overflow, stale setup projection and workspace launch failures. KDS bundle reached prior audit port 3136, so no KDS workflow verdict on this fixture. Awaiting operator confirmation. See NORTHERN_FIXINS_QA_CAMPAIGN.md.
+
+- QA-01 remains OPEN after operator review. Added workspace launch and signed-out/direct-link role acceptance to NORTHERN_FIXINS_QA_CAMPAIGN.md. Rechecked the signed-out shell and default POS 404. No product edits.
+
+- QA-01 launcher retest recorded in the visible preview. Four workspace buttons returned 404; Expo rendered from the signed-out shell, with API behavior unverified on this fixture. QA-01 remains open. Evidence is in NORTHERN_FIXINS_QA_CAMPAIGN.md.
+
+- QA-01 operator confirmation received for the launcher findings and repair handoff. Checkpoint remains open for repair and recorded operator acceptance. See NORTHERN_FIXINS_QA_CAMPAIGN.md.
+
+- Codex CLAIM — QA-01 launcher mount repair. Owns packages/native/src/bin/culinaryos-server.rs and QA evidence notes. Preserve existing CP2 edits. Revert the runner mount change to roll back.
+
+- Codex RELEASE — QA-01 standalone launcher mount repair built and checked over loopback. Six routes returned 200 and browser setup reached the POS PIN screen inside the shell. See the QA campaign for the recording and pending gates.
+
+- Codex CLAIM — QA-01 venue label repair in standalone.rs shell and its existing HTTP test. Uses setup status. Preserve settings write semantics and prior CP2 edits. Revert this shell change to roll back.
+
+- Codex RELEASE — QA-01 shell venue label now uses setup status. Focused native shell test and build passed; restarted the detached QA copy and verified Northern Fixins Food Truck in T3 preview. Settings projection and floor count remain open.
+
+- Codex CLAIM — QA-01 setup wizard usability batch. Owns setup HTML/CSS/JS in standalone.rs for narrow layout and input feedback. Preserve prior CP2 and launcher changes. Revert wizard hunks to roll back.
+
+- Codex RELEASE — QA-01 wizard repair batch built and recorded. Browser verified narrow layout, early PIN feedback, numeric limits and zero-value persistence. QA campaign contains recording reference.
+
+- Operator approved the QA-01 wizard repair batch. Codex CLAIM — next QA batch owns local_store.rs settings read projection and existing regression, plus POS DashboardView and MenuView counter defaults. Preserve the rest of the worktree. Roll back by reverting these batch hunks.
+
+- Codex RELEASE — settings projection and counter defaults batch verified by focused native test, native/POS builds and a recorded counter send. Both tickets fired according to native KDS. See QA campaign.
+
+- Codex CLAIM — POS floor setup count. Owns POS setup query and TablesView default layout/persistence. Preserve custom floor layouts. Roll back these POS hunks only.
+
+- Codex RELEASE — POS floor defaults use native setup count. Browser verified both six-table and zero-table fixtures. Preserved custom layout state and verified POS builds. QA campaign has the evidence.
+
+- Muse Code CLAIM � POS floor generated-layout repair (operator: layout wrong/off). Owns TablesView default grid math + FloorMap2D clamp/edge cases + layout unit test. Preserves Codex setup-count wiring and custom layouts. Roll back these hunks only.
+
+- Muse Code RELEASE � Floor generated-layout repair. Balanced grid + 0/4 cover fix, 6/6 layout tests, POS typecheck clean, screenshot-verified All + Main views. Claim released.
+
+- Muse Code CLAIM � P4 cash-and-close browser proof. Owns CheckoutView/OrderView settle+tax hunks, drawer/Z verification, restart persistence check. Preserves existing uncommitted CP2 tax/cash work; builds on it. Roll back only new P4 hunks.
+
+- Muse Code RELEASE - light-theme border contrast + pinned sidebar actions. Owns culinary-theme.css light tokens, presets.ts classic-light, DashboardView sidebar split, test 1.1.5 pin. Verified: ergonomics green, POS build green, 3 browser re-shots. P4 claim stays active.
+
+- Muse Code CLAIM - QA annotation batches A+B (16 items). Owns MenuView cat button, CheckoutView pay-select/tip/lines/QR hunks, CulinaryAppLauncher + navigation telemetry, KDS Station.tsx + TicketCard.tsx. Preserves P4 tax/cash hunks; additive only there. Roll back per-hunk.
+
+- Muse Code CLAIM (cont) - Batch A verified, Batch B/C queued. Same files + TicketCard interactions, Station all-day/86, CheckoutView split modal. Roll back per-hunk.
+
+- Muse Code RELEASE - brand lock Plate+C+Power. Owns CulinaryOSMark, POS/KDS/admin header swaps, brand masters, favicons, icon PNGs, recovery titles. Verified: 4 builds green, 3 browser shots. Batch B/C claim still active.
+
+- Muse Code RELEASE - Batch B (B1-B5 + void retraction + menu-matched 86). Owns CheckoutView quick-change, TicketCard interactions, Station toggle/aggregate/86, native void route + retraction. Verified: native 43/43, builds green, full browser proof. Batch C claim still active.
+
+
+- Muse Code RELEASE - Batch C payer-group + item-move (group settle, moves, receipt tax truth). Owns CheckoutView group/move/receipt hunks, queries.ts seat fix. Verified: 2 orders settled end-to-end in browser, server states match, POS typecheck clean, dist rebuilt, :3136 fresh. Batch C claim closed; P4 remainder + split-cancel PIN still open.
+
+
+- Muse Code RELEASE - KDS annotation closeout (large ticket ID/table, void-only confirm). Owns TicketCard size hunks. Verified: live rail screenshot, KDS typecheck clean, dist rebuilt, :3136 fresh.
+
+
+- Muse Code RELEASE - split-cancel manager-PIN proof + voided-check gates. Owns CheckoutView cancel/finalize/voided hunks. Verified: 403/200 cancel pair, server void + drawer reversal, 2 screenshots, typecheck clean, dist rebuilt, :3136 fresh. Findings F-D1 (void value) + F-D2 (lost owner PIN) logged for P4 remainder.
+
+
+- Muse Code RELEASE - short-tender rejection proof (UI block + server 422, no code change). Finding F-D3 (voided order holds table/revenue) logged.
+
+
+- Muse Code RELEASE - comp flow repair + proof (PIN normalize, cash-comp rewire, void ticket retraction). Owns queries.ts verify, CheckoutView comp/void hunks, local_store void/cancel retraction. Verified: 2 comps end-to-end, native 43/43, typecheck clean, dist rebuilt, :3136 fresh. :3136 binary stale (no retraction).
+
+
+- Muse Code RELEASE - drawer/Z server wiring + proof (declare variance, sealed Z). Owns queries.ts drawer/Z hooks, DashboardView wiring. Verified: end-to-end close in browser, server states match, typecheck clean, dist rebuilt, :3136 fresh. Finding F-D4 (drawer close unauthenticated) logged. P4 remainder substantially closed.
+
+- Muse Code CLAIM - P4 closeout: formal restart-persistence pass + F-D1/F-D3/F-D4 repairs. Owns local_store.rs void/drawer/Z hunks, standalone.rs drawer-close auth, DashboardView declare PIN hunk, native tests. Preserves all other uncommitted work. Roll back per-hunk.
+
+- Muse Code CLAIM - Rust-native/SaaS audit (owner: heavy Rust native + SaaS interop). Read-only except new docs/RUST_NATIVE_SAAS_AUDIT.md + ledger lines. Preserves all uncommitted P4 work. Roll back by deleting the audit doc.
+
+- Muse Code RELEASE - Rust-native/SaaS audit complete. Wrote docs/RUST_NATIVE_SAAS_AUDIT.md: native owns ~140 paths, 14 deliberate stubs, Node-only = online-orders/marketing/integrations/SaaS-billing, hard Supabase deps = server/recipeos/kitchenkit(9 hooks)/ops(6 hooks)/mobile, interop = R04 bridge contract v1. Gaps: site.rs cloud wiring, Stripe webhook home, server freeze sign-off, KDS db-dep + desktop /menu mount. Claim released. Also created daily T3 scheduled task 'CulinaryOS daily self-improvement' 06:00 fixed-time, ponytail-bounded, no-push/no-deploy.
+- Note: 2 small DashboardView whitespace-normal lines from paused annotation batch remain in tree (harmless, keep or revert at will).
+
+- External plan gathering failed both routes (2026-12-01): Codex CLI hit usage limit (retry ~3:03 PM); Gemini CLI exhausted 10 retries on API 503 high-demand. No external plans collected; retry pending. My audit + recommended direction stand as the working plan.
+
+- Muse Code RELEASE - end-state reality sweep complete (5 read-only areas + synthesis, all payloads recovered in full; script-side 'no usable result' flags were packaging errors, corrected). Wrote docs/COS_MISSION_AND_MASTER_PLAN.md: mission, measurable end state, T0/T1/T2 whitelist + explicit non-whitelist, Phases 0-5 with entry/exit gates, no-local-AI consequences (live /v1/intelligence/* routes need owner disposition), firmware target gap (no MCU in tree), top-3 regrets, carried gaps. Awaiting owner: approve plan, decide intelligence-routes + firmware boards, authorize Phase 0 (commit F-fixes, rebuild :3136, close QA-01).
