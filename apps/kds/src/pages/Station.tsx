@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import {
   CompactNavigation,
   CulinaryAppLauncher,
+  CulinaryOSMark,
   AlertTriangle,
   Flame,
   type CompactNavigationItem,
@@ -18,7 +19,9 @@ import {
 } from '@culinaryos/shared';
 import { useRealtimeTickets, bumpDemoTicket, fireDemoTicket } from '../hooks/useRealtimeTickets';
 import { requestKdsTicketAction } from '../lib/ticket-actions';
-import { useCourseFiredNotices }  from '../hooks/useCourseFiredNotices';
+/* Course-fire notices were Supabase-realtime only; without a native
+   course-fire-log endpoint there is no push source, so the banner stays
+   dormant (null) exactly as in native mode today. */
 import { CourseHoldBanner }       from '../components/CourseHoldBanner';
 import { TicketCard }             from '../components/TicketCard';
 import { AnalyticsBar }           from '../components/AnalyticsBar';
@@ -49,14 +52,19 @@ export function Station() {
   const { stationId = 'expo' } = useParams<{ stationId: string }>();
   const navigate = useNavigate();
 
-  const { tickets, loading, error, setTickets } = useRealtimeTickets(stationId);
-  const courseEvent                             = useCourseFiredNotices(5_000);
+  const { tickets, loading, setTickets } = useRealtimeTickets(stationId);
+  const courseEvent: null                          = null;
   const [analytics, setAnalytics]               = useState<AnalyticsSummary | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [displaySettings, setDisplaySettings]     = useState(loadLocalSettings().display);
   const [language, setLanguage]                   = useState<SupportedLanguage>('en');
   const [show86Modal, setShow86Modal]             = useState(false);
+  const [showAllDay, setShowAllDay]               = useState(false);
   const [items86, setItems86]                     = useState<any[]>([]);
+  // Full menu for fast-86 name→id matching: the 86 board lists only
+  // already-86'd rows, so matching against it alone can never 86 a
+  // fresh item.
+  const [menuItems, setMenuItems]                 = useState<any[]>([]);
   const [pacingData, setPacingData]               = useState<any[]>([]);
   // Bumped-but-recallable tickets: bumped within RECALL_WINDOW_MS
   const [recentlyBumped, setRecentlyBumped]       = useState<BumpedRecord[]>([]);
@@ -106,6 +114,15 @@ export function Station() {
     } catch {}
   }, []);
 
+  const fetchMenuItems = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/v1/menu/items`, { headers: apiHeaders(TENANT_ID) });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (Array.isArray(json.data)) setMenuItems(json.data);
+    } catch {}
+  }, []);
+
   const fetchPacingData = useCallback(async () => {
     try {
       const res = await fetch(`${API}/v1/kds/pacing`, { headers: apiHeaders(TENANT_ID) });
@@ -117,13 +134,15 @@ export function Station() {
 
   useEffect(() => {
     fetch86Items();
+    fetchMenuItems();
     fetchPacingData();
     const interval = setInterval(() => {
       fetch86Items();
+      fetchMenuItems();
       fetchPacingData();
     }, 15_000);
     return () => clearInterval(interval);
-  }, [fetch86Items, fetchPacingData]);
+  }, [fetch86Items, fetchMenuItems, fetchPacingData]);
 
   const handleToggle86 = async (id: string) => {
     try {
@@ -146,6 +165,40 @@ export function Station() {
     } catch {}
   };
 
+  // Fast 86 by menu name (ticket rows + all-day cards), matched against
+  // the full menu: the 86 board holds only already-86'd rows. Unmatched
+  // names surface an honest error, never a silent no-op.
+  const handle86ItemByName = (itemName: string) => {
+    const match = menuItems.find((i) => i.name === itemName);
+    if (!match) {
+      fetchMenuItems();
+      showKdsError(`"${itemName}" is not on the menu`);
+      return;
+    }
+    void handleToggle86(match.id);
+  };
+
+  // Kitchen-side line void (expo judgment call). Native tickets embed the
+  // order's own line items, so the POS void endpoint applies directly.
+  const handleVoidTicketItem = useCallback(async (orderId: string, itemId: string, itemName: string) => {
+    try {
+      const res = await fetch(`${API}/v1/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/void`, {
+        method: 'POST',
+        headers: apiHeaders(TENANT_ID),
+      });
+      if (!res.ok) throw new Error(`Void failed: ${res.status}`);
+      setTickets((prev) =>
+        prev
+          .map((t) => (t.orderId === orderId
+            ? { ...t, items: (t.items ?? []).filter((i: any) => i.id !== itemId) }
+            : t))
+          .filter((t) => (t.items ?? []).length > 0 || t.orderId !== orderId)
+      );
+    } catch {
+      showKdsError(`Could not void "${itemName}" — ticket kept on screen`);
+    }
+  }, [setTickets]);
+
   // Bump a ticket via REST — only mutate local state on success.
   // The bumped ticket is kept in the recall tray for RECALL_WINDOW_MS so an
   // accidental bump can be undone.
@@ -167,9 +220,10 @@ export function Station() {
         if (!res.ok) throw new Error(`Bump failed: ${res.status}`);
         recordBump();
         setTickets(prev => prev.filter(t => t.id !== ticketId));
-      } catch {
-        // Demo / offline fallback only when API unreachable
-        if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
+      } catch (err) {
+        // Network-unreachable → demo/offline fallback. HTTP errors mean the
+        // server refused: surface them instead of faking a local bump.
+        if (err instanceof TypeError) {
           bumpDemoTicket(ticketId);
           recordBump();
           setTickets(prev => prev.filter(t => t.id !== ticketId));
@@ -369,21 +423,23 @@ export function Station() {
   const handleHoldCourse = useCallback(async (ticketId: string) => {
     try {
       const res = await requestKdsTicketAction(API, ticketId, 'hold', apiHeaders(TENANT_ID));
-      if (!res.ok) { if (import.meta.env.VITE_SUPABASE_URL && !String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) showKdsError(`Hold failed (${res.status}) — ticket kept on screen`); throw new Error(`Hold failed: ${res.status}`); }
+      if (!res.ok) { showKdsError(`Hold failed (${res.status}) — ticket kept on screen`); throw new Error(`Hold failed: ${res.status}`); }
       setTickets(prev => prev.map(t => t.id === ticketId ? {
         ...t,
         courseHoldStatus: 'held',
         status: 'queued',
         heldAt: new Date().toISOString(),
       } : t));
-    } catch {
-      if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
+    } catch (err) {
+      if (err instanceof TypeError) {
         setTickets(prev => prev.map(t => t.id === ticketId ? {
           ...t,
           courseHoldStatus: 'held',
           status: 'queued',
           heldAt: new Date().toISOString(),
         } : t));
+      } else if (err instanceof Error && !err.message.startsWith('Hold failed')) {
+        showKdsError('Hold failed — ticket kept on screen');
       }
     }
   }, [setTickets]);
@@ -392,7 +448,7 @@ export function Station() {
   const handleFireCourse = useCallback(async (ticketId: string) => {
     try {
       const res = await requestKdsTicketAction(API, ticketId, 'fire', apiHeaders(TENANT_ID));
-      if (!res.ok) { if (import.meta.env.VITE_SUPABASE_URL && !String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) showKdsError(`Fire failed (${res.status}) — ticket kept on screen`); throw new Error(`Fire failed: ${res.status}`); }
+      if (!res.ok) { showKdsError(`Fire failed (${res.status}) — ticket kept on screen`); throw new Error(`Fire failed: ${res.status}`); }
       fireDemoTicket(ticketId);
       setTickets(prev => prev.map(t => t.id === ticketId ? {
         ...t,
@@ -400,8 +456,8 @@ export function Station() {
         status: 'cooking',
         firedAt: new Date().toISOString(),
       } : t));
-    } catch {
-      if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
+    } catch (err) {
+      if (err instanceof TypeError) {
         fireDemoTicket(ticketId);
         setTickets(prev => prev.map(t => t.id === ticketId ? {
           ...t,
@@ -409,6 +465,8 @@ export function Station() {
           status: 'cooking',
           firedAt: new Date().toISOString(),
         } : t));
+      } else if (err instanceof Error && !err.message.startsWith('Fire failed')) {
+        showKdsError('Fire failed — ticket kept on screen');
       }
     }
   }, [setTickets]);
@@ -457,13 +515,11 @@ export function Station() {
       <header className="bg-[#0B0E14] border-b border-[#263248] px-3 sm:px-6 min-h-16 py-2 flex flex-wrap items-center justify-between shrink-0 shadow-xs gap-2 text-white">
         {/* Left: Brand & Station Title */}
         <div className="flex items-center gap-3 shrink-0">
-          <div className="w-8 h-8 rounded-xl bg-amber-400 text-black flex items-center justify-center shadow-xs">
-            <span className="material-symbols-outlined filled text-[18px]">skillet</span>
-          </div>
+          <CulinaryOSMark variant="app" size={32} />
           <div>
             <div className="flex items-center gap-2">
               <span className="font-black text-xs sm:text-sm tracking-tight text-white uppercase">
-                Amber OS KDS
+                CulinaryOS KDS
               </span>
               <span className="text-[10px] font-bold bg-[#141923] text-amber-300 px-2 py-0.5 rounded-full border border-[#263248]">
                 {activeStationLabel} {isExpoPass ? '(Expo Pass)' : ''}
@@ -484,6 +540,28 @@ export function Station() {
 
         {/* Right: Quick Controls & Modals */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          <div className="flex items-center bg-[#141923] border border-[#263248] rounded-xl p-1" role="tablist" aria-label="Kitchen board view">
+            <button
+              role="tab"
+              aria-selected={!showAllDay}
+              onClick={() => setShowAllDay(false)}
+              className={`min-h-[48px] px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${
+                !showAllDay ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Tickets
+            </button>
+            <button
+              role="tab"
+              aria-selected={showAllDay}
+              onClick={() => setShowAllDay(true)}
+              className={`min-h-[48px] px-3 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${
+                showAllDay ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              All-Day
+            </button>
+          </div>
           <button
             onClick={() => {
               fetch86Items();
@@ -514,35 +592,10 @@ export function Station() {
             <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">R Recall</kbd>
             <kbd className="px-1.5 py-0.5 rounded bg-[#141923] border border-[#263248]">S Station</kbd>
           </div>
-          <div className="hidden sm:flex items-center gap-1.5 bg-[#141923] border border-[#263248] px-2.5 py-1 rounded-lg text-[10px] text-slate-200 font-semibold">
-            <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
-            <span className="hidden sm:inline">{error ? 'Demo Mode' : 'Realtime'}</span>
-          </div>
         </div>
       </header>
 
-      {/* Live All-Day Kitchen Batch Summary Bar (M3 Expressive / Toast Go Kitchen Aggregates) */}
-      {allDayCounts.length > 0 && (
-        <section className="bg-slate-900 text-white px-4 py-2 flex items-center gap-3 overflow-x-auto no-scrollbar shrink-0 shadow-md border-b border-slate-800">
-          <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-black uppercase tracking-wider text-amber-400">
-            <span className="material-symbols-outlined text-[15px]">local_fire_department</span>
-            <span>All-Day On Fire:</span>
-          </div>
-          <div className="flex items-center gap-2 flex-nowrap">
-            {allDayCounts.map(([name, count]) => (
-              <span
-                key={name}
-                className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 hover:border-amber-400/50 px-2.5 py-0.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors"
-              >
-                <span className="bg-amber-400 text-slate-950 font-mono font-black text-[11px] px-1.5 py-0.2 rounded">
-                  {count}
-                </span>
-                <span className="text-slate-200">{name}</span>
-              </span>
-            ))}
-          </div>
-        </section>
-      )}
+      {/* All-Day is a board view behind the header toggle, not a permanent bar. */}
 
       {/* Course fired flash banner */}
       <CourseHoldBanner event={courseEvent} />
@@ -611,7 +664,7 @@ export function Station() {
       )}
 
       {/* Ticket board */}
-      <main className="flex-1 overflow-x-auto overflow-y-hidden flex items-start gap-4 p-6 pb-24 bg-[#000000]">
+      <main className="flex-1 overflow-x-auto overflow-y-auto flex items-start gap-4 p-6 pb-24 bg-[#000000]">
         {loading && (
           <div className="m-auto flex flex-col items-center gap-2 text-slate-300">
             <span className="material-symbols-outlined text-3xl animate-spin text-amber-400">progress_activity</span>
@@ -631,18 +684,62 @@ export function Station() {
             </p>
           </div>
         )}
-        {tickets.map((t) => (
-          <TicketCard
-            key={t.id}
-            ticket={t}
-            language={language}
-            selected={t.id === ringId}
-            bumpPending={bumpPending.has(t.id)}
-            onBump={handleBump}
-            onFire={handleFireCourse}
-            onQuickScrap={handleQuickScrap}
-          />
-        ))}
+        {showAllDay ? (
+          <div className="w-full grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 content-start">
+            {allDayCounts.length === 0 && (
+              <div className="col-span-full m-auto text-center p-8 bg-[#0B0E14] border-2 border-[#263248] rounded-2xl max-w-md">
+                <h3 className="font-black text-sm text-white uppercase tracking-wide">
+                  Nothing On Fire
+                </h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  Fire a course and live item counts land here. Tap a card to 86 it.
+                </p>
+              </div>
+            )}
+            {allDayCounts.map(([name, count]) => {
+              const menu = menuItems.find((i) => i.name === name);
+              const is86 = menu ? items86.some((i) => i.id === menu.id || i.name === name) : false;
+              return (
+                <button
+                  key={name}
+                  onClick={() => menu && handleToggle86(menu.id)}
+                  disabled={!menu}
+                  aria-label={menu ? `Fast 86 toggle for ${name}` : `${name}, not on menu`}
+                  className={`min-h-[96px] rounded-2xl border-2 p-4 text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-2 ${
+                    is86
+                      ? 'bg-red-950/60 border-red-600 text-white'
+                      : 'bg-[#0B0E14] border-[#475569] hover:border-amber-400 text-white'
+                  } ${!menu ? 'opacity-50' : ''}`}
+                >
+                  <span className="font-black text-sm leading-snug">{name}</span>
+                  <span className="flex items-center justify-between">
+                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-sm px-2 py-0.5 rounded-lg">
+                      ×{count}
+                    </span>
+                    <span className={`text-[10px] font-black uppercase tracking-wider ${is86 ? 'text-red-300' : 'text-slate-400'}`}>
+                      {is86 ? "86'D" : menu ? 'Tap to 86' : 'Not on menu'}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          tickets.map((t) => (
+            <TicketCard
+              key={t.id}
+              ticket={t}
+              language={language}
+              selected={t.id === ringId}
+              bumpPending={bumpPending.has(t.id)}
+              onBump={handleBump}
+              onFire={handleFireCourse}
+              on86Item={handle86ItemByName}
+              onVoidItem={handleVoidTicketItem}
+              onQuickScrap={handleQuickScrap}
+            />
+          ))
+        )}
       </main>
 
       {/* Recently bumped recall tray — thumb-zone, touch-sized */}

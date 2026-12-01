@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from 'react';
-import { supabase } from '../lib/supabase';
 import { usePOSStore } from '../lib/store';
 import {
   flushDurableQueue,
@@ -9,9 +8,15 @@ import {
   getApiBase,
 } from '@culinaryos/shared';
 
-export function ConnectionStatus() {
+export type ConnectionStatusState = 'connecting' | 'live' | 'error';
+
+/**
+ * Live connectivity state + offline-queue flush driver. The header pills read
+ * this hook; there is no separate LIVE badge (single honest indicator).
+ */
+export function useConnectionStatus(): ConnectionStatusState {
   const tenantId = usePOSStore((s) => s.tenantId);
-  const [status, setStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
+  const [status, setStatus] = useState<ConnectionStatusState>('connecting');
   const flushing = useRef(false);
 
   async function flushPending() {
@@ -62,39 +67,15 @@ export function ConnectionStatus() {
   }, [tenantId]);
 
   useEffect(() => {
-    if (!supabase) {
-      // Demo mode — still try flush when browser is online
-      if (navigator.onLine) {
-        setStatus('live');
-        flushPending();
-      } else {
-        setStatus('error');
-      }
-      return;
+    // Native only: no presence channel. Flush the durable queue when the
+    // browser is online; the order/ticket polls report server reachability.
+    if (navigator.onLine) {
+      setStatus('live');
+      flushPending();
+    } else {
+      setStatus('error');
     }
-
-    const channel = supabase!
-      .channel(`presence:pos:${tenantId}`)
-      .subscribe((s) => {
-        if (s === 'SUBSCRIBED') {
-          setStatus('live');
-          flushPending();
-        } else if (s === 'CLOSED' || s === 'CHANNEL_ERROR') {
-          setStatus('error');
-        } else {
-          setStatus('connecting');
-        }
-      });
-    return () => { supabase!.removeChannel(channel); };
   }, [tenantId]);
 
-  const dot = status === 'live' ? 'bg-green-500' : status === 'error' ? 'bg-red-500' : 'bg-yellow-500 animate-pulse';
-  const label = { live: 'LIVE', error: 'OFFLINE', connecting: 'CONNECTING' }[status];
-
-  return (
-    <div className="flex items-center gap-2">
-      <span className={`w-2 h-2 rounded-full ${dot}`} />
-      <span className="text-[#888888] text-xs font-mono">{label}</span>
-    </div>
-  );
+  return status;
 }
