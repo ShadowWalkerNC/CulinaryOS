@@ -489,6 +489,8 @@ pub struct ZReportSummaryRecord {
     pub cash_variance_cents: i64,
     pub order_count: usize,
     pub voids_count: usize,
+    #[serde(default)]
+    pub voids_total_cents: i64,
     pub closed_by_staff_id: String,
 }
 
@@ -778,6 +780,13 @@ pub fn recipe_for_menu_item(menu_item_id: &str) -> Vec<(&'static str, f64)> {
             }
         }
     }
+}
+
+fn order_tax_and_total(subtotal_cents: i64, rate_bps: i64) -> Result<(i64, i64), LocalStoreError> {
+    let tax = ((i128::from(subtotal_cents) * i128::from(rate_bps) + 5000) / 10_000) as i64;
+    let total = subtotal_cents.checked_add(tax)
+        .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
+    Ok((tax, total))
 }
 
 impl LocalStore {
@@ -1186,12 +1195,22 @@ impl LocalStore {
             .checked_mul(qty)
             .ok_or(LocalStoreError::InvalidInput("Line total overflow"))?;
 
+        let tax_rate_bps = self.tax_rate_bps();
         let order = self
             .state
             .orders
             .get_mut(order_id)
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        let line_idx = order.items.len() + 1;
+        // Next line index is max+1 over surviving suffixes, never len+1:
+        // voids remove lines, and len+1 would reuse an id (duplicate React
+        // keys, ambiguous voids).
+        let line_idx = order
+            .items
+            .iter()
+            .filter_map(|i| i.id.rsplit("-line-").next()?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
         let line_item = OrderLineItem {
             id: format!("{order_id}-line-{line_idx}"),
             menu_item_id,
@@ -1203,10 +1222,13 @@ impl LocalStore {
             seat: seat.max(1),
             course: course.max(1),
         };
+        let subtotal = order.subtotal_cents.checked_add(line_total)
+            .ok_or(LocalStoreError::InvalidInput("Order subtotal overflow"))?;
+        let (tax, total) = order_tax_and_total(subtotal, tax_rate_bps)?;
         order.items.push(line_item.clone());
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
+        order.subtotal_cents = subtotal;
+        order.tax_cents = tax;
+        order.total_cents = total;
         self.save()?;
         Ok(line_item)
     }
@@ -1271,10 +1293,7 @@ impl LocalStore {
             });
         }
 
-        // 8.25% integer-cent rounded tax
-        let tax_cents = ((i128::from(subtotal_cents) * 825 + 5000) / 10_000) as i64;
-        let total_cents = subtotal_cents.checked_add(tax_cents)
-            .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
+        let (tax_cents, total_cents) = order_tax_and_total(subtotal_cents, self.tax_rate_bps())?;
 
         let order = OrderRecord {
             id: id.clone(),
@@ -1826,6 +1845,7 @@ impl LocalStore {
         self.state.orders.insert(order_id.to_string(), cancelled);
         self.state.drawer.cash_sales_cents = cash_sales;
         self.state.seat_split_cancellations.insert(operation_id.to_string(), receipt.clone());
+        let retracted = self.retract_open_tickets_for_order(order_id);
         self.state.sync_outbox.push(serde_json::json!({
             "type": "payment.cash.split_cancelled",
             "operationId": operation_id,
@@ -1835,6 +1855,9 @@ impl LocalStore {
             self.state.orders.insert(order_id.to_string(), previous_order);
             self.state.drawer.cash_sales_cents = previous_cash_sales;
             self.state.seat_split_cancellations.remove(operation_id);
+            for ticket in retracted {
+                self.state.tickets.insert(ticket.id.clone(), ticket);
+            }
             self.state.sync_outbox.pop();
             return Err(error);
         }
@@ -2000,10 +2023,10 @@ impl LocalStore {
     }
 
     pub fn tax_rate_bps(&self) -> i64 {
-        if self.state.tax_rate_bps <= 0 {
+        if !self.state.setup_completed && self.state.tax_rate_bps == 0 {
             825
         } else {
-            self.state.tax_rate_bps
+            self.state.tax_rate_bps.clamp(0, 2500)
         }
     }
 
@@ -2900,6 +2923,17 @@ impl LocalStore {
         let actual_cash_cents = self.state.drawer.counted_cents.unwrap_or(expected_cash_cents);
         let cash_variance_cents = actual_cash_cents - expected_cash_cents;
 
+        // F-D1: voided checks keep their totals, so the voided value is the
+        // sum of voided order totals. Item-level voids shrink the order and
+        // are not recoverable here; whole-order voids are the audited unit.
+        let voids_total_cents: i64 = self
+            .state
+            .orders
+            .values()
+            .filter(|o| o.status == OrderStatus::Voided)
+            .map(|o| o.total_cents)
+            .sum();
+
         ZReportSummaryRecord {
             id: format!("zrep-{}", Uuid::new_v4().as_simple()),
             site_id: self.state.site_id,
@@ -2918,6 +2952,7 @@ impl LocalStore {
             cash_variance_cents,
             order_count: self.state.orders.len(),
             voids_count: self.state.orders.values().filter(|o| o.status == OrderStatus::Voided).count(),
+            voids_total_cents,
             closed_by_staff_id: self.state.staff.first().map(|s| s.id.to_string()).unwrap_or_default(),
         }
     }
@@ -2955,6 +2990,26 @@ impl LocalStore {
         Ok(self.state.drawer.clone())
     }
 
+    /// Whole-order void retraction: drop the order's still-open KDS tickets so
+    /// a voided/comped/cancelled check stops cooking. Bumped history is kept.
+    /// Returns the removed tickets so callers with manual rollback can restore them.
+    fn retract_open_tickets_for_order(&mut self, order_id: &str) -> Vec<KitchenTicket> {
+        let ids: Vec<String> = self
+            .state
+            .tickets
+            .values()
+            .filter(|t| t.order_id == order_id && t.status != TicketStatus::Bumped)
+            .map(|t| t.id.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(ticket) = self.state.tickets.remove(&id) {
+                removed.push(ticket);
+            }
+        }
+        removed
+    }
+
     pub fn void_order(&mut self, order_id: &str) -> Result<OrderRecord, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
         let order = self
@@ -2964,6 +3019,12 @@ impl LocalStore {
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
         order.status = OrderStatus::Voided;
         let result = order.clone();
+        let retracted = self.retract_open_tickets_for_order(order_id);
+        self.record_outbox(serde_json::json!({
+            "type": "order.voided",
+            "orderId": order_id,
+            "retractedTicketIds": retracted.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        }));
         self.save()?;
         Ok(result)
     }
@@ -2974,6 +3035,7 @@ impl LocalStore {
         item_id: &str,
     ) -> Result<OrderRecord, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
+        let tax_rate_bps = self.tax_rate_bps();
         let order = self
             .state
             .orders
@@ -2984,11 +3046,31 @@ impl LocalStore {
             .iter()
             .position(|i| i.id == item_id || i.menu_item_id == item_id)
             .ok_or(LocalStoreError::NotFound("Order line item not found"))?;
+        let subtotal = order.subtotal_cents.checked_sub(order.items[pos].line_total_cents)
+            .ok_or(LocalStoreError::InvalidInput("Order subtotal overflow"))?;
+        let (tax, total) = order_tax_and_total(subtotal, tax_rate_bps)?;
         order.items.remove(pos);
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
+        order.subtotal_cents = subtotal;
+        order.tax_cents = tax;
+        order.total_cents = total;
         let updated = order.clone();
+        // Retract the line from open kitchen tickets. Fired tickets snapshot
+        // order lines, so without this the kitchen keeps cooking a voided
+        // item. Bumped tickets are history and keep their copy.
+        let mut emptied: Vec<String> = Vec::new();
+        for t in self.state.tickets.values_mut() {
+            if t.order_id != order_id || t.status == TicketStatus::Bumped {
+                continue;
+            }
+            t.items
+                .retain(|i| !(i.id == item_id || i.menu_item_id == item_id));
+            if t.items.is_empty() {
+                emptied.push(t.id.clone());
+            }
+        }
+        for id in emptied {
+            self.state.tickets.remove(&id);
+        }
         self.record_outbox(serde_json::json!({
             "type": "order.item.voided",
             "orderId": order_id,
@@ -3295,7 +3377,8 @@ impl LocalStore {
 
     // Settings
     pub fn get_settings(&self) -> serde_json::Value {
-        if self.state.settings.is_null() || self.state.settings.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        let stored = &self.state.settings;
+        if stored.is_null() || stored.as_object().map(|o| o.is_empty()).unwrap_or(true) {
             serde_json::json!({
                 "restaurantName": self.state.restaurant_name,
                 "cityState": self.state.city_state,
@@ -3308,8 +3391,18 @@ impl LocalStore {
                 "kdsAudioChime": true,
                 "offlineReconciliation": "idempotent"
             })
-        } else {
-            self.state.settings.clone()
+        }
+        else {
+            let mut settings = stored.clone();
+            // Older stores initialized this snapshot before first-run setup.
+            if self.state.setup_completed && stored["restaurantName"] == "Unconfigured Venue" {
+                settings["restaurantName"] = serde_json::json!(self.restaurant_name());
+                settings["cityState"] = serde_json::json!(self.city_state());
+                settings["conceptPreset"] = serde_json::json!(self.concept_preset());
+                settings["taxRateBps"] = serde_json::json!(self.tax_rate_bps());
+                settings["tablesCount"] = serde_json::json!(self.tables_count());
+            }
+            settings
         }
     }
 
@@ -3755,6 +3848,35 @@ mod tests {
     }
 
     #[test]
+    fn configured_tax_applies_to_order_creation_addition_and_void() {
+        for rate in [0, 750] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("configured-tax.db");
+            let mut store = LocalStore::open_or_init(&path, Uuid::from_u128(42)).unwrap();
+            store.state.setup_completed = true;
+            store.state.tax_rate_bps = rate;
+            let order = store.create_order(
+                Some("tax-check".into()),
+                "Counter".into(),
+                vec![("item-margherita".into(), 1, 1, 1)],
+            ).unwrap();
+            let expected_tax = (order.subtotal_cents * rate + 5000) / 10_000;
+            assert_eq!(order.tax_cents, expected_tax);
+            let line = store.add_line_item(
+                &order.id, "item-caesar".into(), None, None, 1, None, 1, 2,
+            ).unwrap();
+            drop(store);
+            let mut store = LocalStore::open_existing(&path).unwrap();
+            let updated = store.get_order(&order.id).unwrap();
+            let updated_subtotal = order.subtotal_cents + line.line_total_cents;
+            assert_eq!(updated.tax_cents, (updated_subtotal * rate + 5000) / 10_000);
+            let restored = store.void_order_item(&order.id, &line.id).unwrap();
+            assert_eq!(restored.tax_cents, expected_tax);
+            assert_eq!(restored.total_cents, order.total_cents);
+        }
+    }
+
+    #[test]
     fn local_store_persists_order_kds_bump_cash_settlement_and_drawer_close() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("culinaryos.db");
@@ -4052,6 +4174,39 @@ mod tests {
             store.fire_course(&voided.id, 2, "server"),
             Err(LocalStoreError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn voided_order_value_flows_into_z_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalStore::open_or_init(&dir.path().join("void-value.db"), Uuid::from_u128(77003)).unwrap();
+        let clean = store.get_z_report();
+        assert_eq!(clean.voids_count, 0);
+        assert_eq!(clean.voids_total_cents, 0);
+
+        let doomed = store
+            .create_order(None, "T-9".to_string(), vec![("item-caesar".to_string(), 2, 1, 1)])
+            .unwrap();
+        assert!(doomed.total_cents > 0);
+        store.void_order(&doomed.id).unwrap();
+
+        let report = store.get_z_report();
+        assert_eq!(report.voids_count, 1);
+        assert_eq!(report.voids_total_cents, doomed.total_cents);
+
+        // Paid sales add cash, never void value.
+        let paid = store
+            .create_order(None, "T-10".to_string(), vec![("item-caesar".to_string(), 1, 1, 1)])
+            .unwrap();
+        store.send_order_to_kitchen(&paid.id).unwrap();
+        store
+            .settle_cash_order("op-void-value-1", &paid.id, paid.total_cents)
+            .unwrap();
+        let report = store.get_z_report();
+        assert_eq!(report.voids_count, 1);
+        assert_eq!(report.voids_total_cents, doomed.total_cents);
+        assert_eq!(report.cash_sales_cents, paid.total_cents);
     }
 
     #[test]

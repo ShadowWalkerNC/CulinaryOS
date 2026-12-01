@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { usePOSStore } from '../lib/store';
-import { useCreateOrder, useOpenOrders } from '../lib/queries';
+import { useCreateOrder, useOpenOrders, useZReport, useCloseDrawer, useCloseZReport } from '../lib/queries';
 import { Button } from '@culinaryos/ui';
 import { createCashDrawerReconciliationJournalEntry } from '@culinaryos/accounting-engine';
 import { loadLocalSettings, calculateCumulativeShiftSavings } from '@culinaryos/shared';
@@ -49,6 +49,13 @@ export function DashboardView() {
 
   const { mutate: createOrder } = useCreateOrder();
   const { data: openOrders = [] } = useOpenOrders();
+  const { data: zReport } = useZReport();
+  const { mutateAsync: closeDrawerNative, isPending: drawerClosing } = useCloseDrawer();
+  const { mutateAsync: closeZNative, isPending: zClosing } = useCloseZReport();
+  const [dayCloseError, setDayCloseError] = useState<string | null>(null);
+  const [dayClosePin, setDayClosePin] = useState('');
+  const [dayCountedInput, setDayCountedInput] = useState('');
+  const [sealedZ, setSealedZ] = useState<{ number: string; varianceCents: number; closedBy: string } | null>(null);
 
   // Toast Notification State
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -62,6 +69,7 @@ export function DashboardView() {
 
   // Cash Declaration Modal States
   const [showDeclare, setShowDeclare] = useState(false);
+  const [declarePin, setDeclarePin] = useState('');
   const [bills1, setBills1] = useState<string>('');
   const [bills5, setBills5] = useState<string>('');
   const [bills10, setBills10] = useState<string>('');
@@ -77,7 +85,10 @@ export function DashboardView() {
   const num20 = countBills(bills20);
 
   const activeDrawer = drawers.find((d) => d.id === activeDrawerId) || drawers[0];
-  const expectedTotal = activeDrawer.currentBalanceCents / 100;
+  // Server drawer is money truth when reachable (float + cash sales);
+  // the local float-only balance is the offline fallback.
+  const serverExpectedCents = zReport?.cashReconciliation.expectedInDrawerCents;
+  const expectedTotal = (serverExpectedCents ?? activeDrawer.currentBalanceCents) / 100;
   const declaredTotal = (num1 * 1) + (num5 * 5) + (num10 * 10) + (num20 * 20);
   const discrepancy = declaredTotal - expectedTotal;
 
@@ -86,13 +97,42 @@ export function DashboardView() {
     setBills5('');
     setBills10('');
     setBills20('');
+    setDeclarePin('');
     setShowDeclare(true);
   }
 
-  function handleSaveDeclaration() {
+  async function handleSaveDeclaration() {
     const declaredCents = Math.round(declaredTotal * 100);
     const discrepancyCents = Math.round(discrepancy * 100);
     const zRef = `CASH-DECL-${Date.now()}`;
+    const pin = declarePin.trim();
+    if (!pin) {
+      setToast({
+        id: `toast-${Date.now()}`,
+        title: 'Manager PIN Required',
+        description: 'Enter a manager PIN to seal the drawer declaration. Nothing was recorded.',
+        type: 'error',
+      });
+      return;
+    }
+
+    // 0. Server close first: the native drawer seals expected/counted/
+    // variance. A failed close aborts before any local record is written.
+    let serverVarianceCents: number | null = null;
+    try {
+      const receipt = await closeDrawerNative({ countedCents: declaredCents, managerPin: pin });
+      serverVarianceCents = Number(receipt.varianceCents ?? receipt.variance_cents ?? discrepancyCents);
+    } catch (err: any) {
+      setToast({
+        id: `toast-${Date.now()}`,
+        title: 'Drawer Close Rejected',
+        description: err?.message ?? 'Server refused the declaration. Nothing was recorded.',
+        type: 'error',
+      });
+      return;
+    }
+    const finalDiscrepancyCents = serverVarianceCents ?? discrepancyCents;
+    const finalDiscrepancy = finalDiscrepancyCents / 100;
 
     // 1. Generate balanced double-entry General Ledger audit journal entry
     const journalEntry = createCashDrawerReconciliationJournalEntry({
@@ -100,9 +140,9 @@ export function DashboardView() {
       referenceNumber: zRef,
       drawerName: activeDrawer.name,
       openingFloatCents: activeDrawer.openingFloatCents,
-      expectedCents: activeDrawer.currentBalanceCents,
+      expectedCents: Math.round(expectedTotal * 100),
       declaredCents,
-      discrepancyCents,
+      discrepancyCents: finalDiscrepancyCents,
     });
 
     // 2. Save shift audit record locally
@@ -116,8 +156,8 @@ export function DashboardView() {
         employeeName: employee?.name ?? 'Staff',
         employeeRole: employee?.role ?? 'Server',
         declaredCents,
-        expectedCents: activeDrawer.currentBalanceCents,
-        discrepancyCents,
+        expectedCents: Math.round(expectedTotal * 100),
+        discrepancyCents: finalDiscrepancyCents,
         journalEntry,
         timestamp: new Date().toISOString(),
       });
@@ -129,28 +169,54 @@ export function DashboardView() {
     // 3. Update store balances
     updateDrawerBalance(activeDrawer.id, declaredCents);
     setDrawerBalance(declaredCents);
+    setDeclarePin('');
     setShowDeclare(false);
 
     // 4. Trigger clean, styled in-app Toast Notice (no native alert popups!)
     setToast({
       id: `toast-${Date.now()}`,
       title: 'Declaration Reconciled & Logged',
-      description: `Drawer is currently $${Math.abs(discrepancy).toFixed(2)} ${discrepancy >= 0 ? 'OVER' : 'SHORT'}. Balanced GL Journal Entry #${journalEntry.reference} recorded to ledger.`,
-      type: discrepancy === 0 ? 'success' : 'warning',
+      description: `Drawer closed at $${(declaredCents / 100).toFixed(2)} — ${finalDiscrepancyCents === 0 ? 'balanced' : `$${Math.abs(finalDiscrepancy).toFixed(2)} ${finalDiscrepancy > 0 ? 'OVER' : 'SHORT'}`} vs server expected. Balanced GL Journal Entry #${journalEntry.reference} recorded to ledger.`,
+      type: finalDiscrepancyCents === 0 ? 'success' : 'warning',
       journalRef: journalEntry.reference,
     });
   }
 
-  function handleToggleDay() {
+  async function handleToggleDay() {
     if (dayStatus === 'open') {
-      closeDay(employee?.name || 'Manager');
-      setToast({
-        id: `toast-${Date.now()}`,
-        title: 'Business Day Closed',
-        description: 'All drawers locked for end-of-day audit. Nightly reconciliation active.',
-        type: 'warning',
-      });
-      setShowDayModal(false);
+      // Server Z close first: manager PIN + counted cash seal the report.
+      const pin = dayClosePin.trim();
+      if (!pin) {
+        setDayCloseError('Enter a manager PIN to close the business day');
+        return;
+      }
+      const countedCashCents = Math.round(parseFloat(dayCountedInput || '0') * 100);
+      if (!Number.isSafeInteger(countedCashCents) || countedCashCents < 0) {
+        setDayCloseError('Enter the counted cash total to seal the Z-report');
+        return;
+      }
+      setDayCloseError(null);
+      try {
+        const sealed = await closeZNative({ managerPin: pin, countedCashCents });
+        const variance = sealed.cashReconciliation?.overShortCents ?? 0;
+        setSealedZ({
+          number: sealed.zReportNumber,
+          varianceCents: variance,
+          closedBy: sealed.closedBy?.displayName ?? 'Manager',
+        });
+        closeDay(employee?.name || 'Manager');
+        setToast({
+          id: `toast-${Date.now()}`,
+          title: `Day Closed — ${sealed.zReportNumber} Sealed`,
+          description: `Z-report sealed by ${sealed.closedBy?.displayName ?? 'Manager'}: counted $${(countedCashCents / 100).toFixed(2)}, variance $${(variance / 100).toFixed(2)}. All drawers locked for end-of-day audit.`,
+          type: variance === 0 ? 'success' : 'warning',
+        });
+        setDayClosePin('');
+        setDayCountedInput('');
+        setShowDayModal(false);
+      } catch (err: any) {
+        setDayCloseError(err?.message ?? 'Z-report close failed. Day left open.');
+      }
     } else {
       const floatCents = Math.round(parseFloat(dayFloatInput || '150') * 100);
       openDay(floatCents, employee?.name || 'Manager');
@@ -166,7 +232,7 @@ export function DashboardView() {
 
   function startQuickOrder() {
     createOrder(
-      { table_number: undefined, cover_count: 1, server_name: employee?.name ?? 'Server' },
+      { table_number: 'Counter', cover_count: 1, server_name: employee?.name ?? 'Server' },
       { onSuccess: (o: any) => { setActiveOrder(o.id); setView('menu'); } }
     );
   }
@@ -203,8 +269,8 @@ export function DashboardView() {
       )}
 
       {/* Left Sidebar: Session Info & Multi-Drawer Management */}
-      <div className="w-80 bg-card border border-border rounded-2xl p-5 flex flex-col justify-between shadow-sm shrink-0">
-        <div className="space-y-4">
+      <div className="w-80 bg-card border border-border rounded-2xl p-5 flex flex-col shadow-sm shrink-0 min-h-0 max-h-full">
+        <div className="space-y-4 min-h-0 flex-1 overflow-y-auto pr-1">
           {/* Employee & Day Status Banner */}
           <div className="border-b border-border pb-4">
             <div className="flex items-center justify-between">
@@ -242,9 +308,21 @@ export function DashboardView() {
             <div>
               <div className="text-xs font-black text-foreground truncate">{activeDrawer.name}</div>
               <div className="flex justify-between items-center text-[11px] text-muted-foreground mt-0.5">
-                <span>Expected Total</span>
+                <span>Expected Total{serverExpectedCents != null ? ' (server)' : ''}</span>
                 <span className="font-mono font-bold text-foreground">${expectedTotal.toFixed(2)}</span>
               </div>
+              {zReport && (
+                <div className="flex justify-between items-center text-[11px] text-muted-foreground mt-0.5">
+                  <span>Z-Report</span>
+                  <span className="font-mono font-bold text-foreground">{zReport.zReportNumber} • {zReport.status.toUpperCase()}</span>
+                </div>
+              )}
+              {sealedZ && (
+                <div className="flex justify-between items-center text-[11px] text-muted-foreground mt-0.5">
+                  <span>Sealed Variance</span>
+                  <span className="font-mono font-bold text-foreground">${(sealedZ.varianceCents / 100).toFixed(2)} • {sealedZ.closedBy}</span>
+                </div>
+              )}
             </div>
 
             {/* Quick Drawer Switch Dropdown */}
@@ -322,7 +400,7 @@ export function DashboardView() {
         </div>
 
         {/* Action Controls: Declare Drawer + Manager Day Controls */}
-        <div className="space-y-2 pt-4 border-t border-border">
+        <div className="space-y-2 pt-4 border-t border-border shrink-0">
           <Button
             variant="secondary"
             onClick={handleOpenDeclareModal}
@@ -372,7 +450,7 @@ export function DashboardView() {
                   </span>
                 </div>
                 <h3 className="text-xl font-black text-foreground group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">Quick Order</h3>
-                <p className="text-xs text-muted-foreground font-medium leading-relaxed">Start an instant counter ticket or takeaway check without dining table assignments.</p>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed whitespace-normal">Start an instant counter ticket or takeaway check without dining table assignments.</p>
               </div>
               <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider group-hover:text-orange-600 dark:group-hover:text-orange-400">
                 <span>Start Counter Ticket</span>
@@ -393,7 +471,7 @@ export function DashboardView() {
                   </span>
                 </div>
                 <h3 className="text-xl font-black text-foreground group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">Table Service</h3>
-                <p className="text-xs text-muted-foreground font-medium leading-relaxed">Manage restaurant dining tables, active covers, multi-seat coursing, and real-time floor status.</p>
+                <p className="text-xs text-muted-foreground font-medium leading-relaxed whitespace-normal">Manage restaurant dining tables, active covers, multi-seat coursing, and real-time floor status.</p>
               </div>
               <div className="pt-4 border-t border-border flex items-center justify-between text-xs font-black text-foreground uppercase tracking-wider group-hover:text-blue-600 dark:group-hover:text-blue-400">
                 <span>Open 2D/3D Floor Map</span>
@@ -573,12 +651,27 @@ export function DashboardView() {
               </div>
             </div>
 
+            {/* Manager authorization */}
+            <div className="space-y-2">
+              <label className="text-xs font-black uppercase text-foreground block">Manager PIN</label>
+              <input
+                type="password"
+                maxLength={8}
+                inputMode="numeric"
+                value={declarePin}
+                onChange={(e) => setDeclarePin(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handleSaveDeclaration(); }}
+                placeholder="Enter Manager PIN"
+                className="w-full bg-muted border-2 border-input focus:border-ring rounded-xl py-2.5 px-3 text-center font-mono font-black text-base tracking-widest text-foreground outline-none transition"
+              />
+            </div>
+
             {/* Actions */}
             <div className="flex gap-3 pt-1">
               <Button variant="secondary" onClick={() => setShowDeclare(false)}
                 className="flex-1 uppercase">Cancel</Button>
-              <Button variant="brand" onClick={handleSaveDeclaration}
-                className="flex-1 uppercase tracking-wider">Save Audit & Log GL</Button>
+              <Button variant="brand" onClick={() => void handleSaveDeclaration()} disabled={drawerClosing}
+                className="flex-1 uppercase tracking-wider">{drawerClosing ? 'Closing…' : 'Save Audit & Log GL'}</Button>
             </div>
           </div>
         </div>
@@ -627,6 +720,47 @@ export function DashboardView() {
                     <span>Active Stations</span>
                     <span className="text-foreground">{drawers.length} Terminals</span>
                   </div>
+                  <div className="flex justify-between font-bold text-muted-foreground">
+                    <span>Server Z-Report</span>
+                    <span className="text-foreground font-mono">{zReport ? `${zReport.zReportNumber} (${zReport.status.toUpperCase()})` : 'unreachable'}</span>
+                  </div>
+                  {zReport && (
+                    <div className="flex justify-between font-bold text-muted-foreground">
+                      <span>Expected in Drawer</span>
+                      <span className="text-foreground font-mono">${(zReport.cashReconciliation.expectedInDrawerCents / 100).toFixed(2)}</span>
+                    </div>
+                  )}
+                </div>
+                {dayCloseError && (
+                  <div className="p-3 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 rounded-xl text-xs font-bold text-red-700 dark:text-red-300" role="alert">
+                    {dayCloseError}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <label className="text-xs font-black uppercase text-foreground block">Counted Cash Total ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={dayCountedInput}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setDayCountedInput(e.target.value)}
+                    placeholder={zReport ? (zReport.cashReconciliation.expectedInDrawerCents / 100).toFixed(2) : '0.00'}
+                    className="w-full bg-muted border-2 border-input focus:border-ring rounded-xl py-2.5 px-3 font-mono font-black text-base text-foreground outline-none transition"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-black uppercase text-foreground block">Manager PIN</label>
+                  <input
+                    type="password"
+                    maxLength={8}
+                    inputMode="numeric"
+                    value={dayClosePin}
+                    onChange={(e) => { setDayClosePin(e.target.value); setDayCloseError(null); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void handleToggleDay(); }}
+                    placeholder="Enter Manager PIN"
+                    className="w-full bg-muted border-2 border-input focus:border-ring rounded-xl py-2.5 px-3 text-center font-mono font-black text-base tracking-widest text-foreground outline-none transition"
+                  />
                 </div>
               </div>
             ) : (
@@ -661,10 +795,11 @@ export function DashboardView() {
                 className="flex-1 uppercase">Cancel</Button>
               <Button
                 variant={dayStatus === 'open' ? 'warning' : 'success'}
-                onClick={handleToggleDay}
+                onClick={() => void handleToggleDay()}
+                disabled={dayStatus === 'open' && zClosing}
                 className="flex-1 uppercase tracking-wider"
               >
-                {dayStatus === 'open' ? 'Confirm Close Day' : 'Confirm Open Day'}
+                {dayStatus === 'open' ? (zClosing ? 'Sealing…' : 'Confirm Close Day') : 'Confirm Open Day'}
               </Button>
             </div>
           </div>

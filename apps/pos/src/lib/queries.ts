@@ -184,6 +184,7 @@ export function useAddLineItem() {
             unitPrice: finalUnitPrice,
             quantity: item.quantity,
             station: item.station || 'hot',
+            seatNumber: item.seat_number ?? 1,
             courseNumber: item.course_number ?? 1,
             notes: item.notes || null,
             modifiers: item.selectedModifiers || [],
@@ -515,7 +516,14 @@ export function useVerifyManagerPin() {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error?.message ?? 'PIN verification failed');
-      return body?.data ?? body;
+      // Native shape is { ok, isManager }; legacy Node shape is
+      // { authorized, managerName }. Normalize so both PIN gates work.
+      const data = body?.data ?? body;
+      return {
+        authorized: Boolean(data?.authorized ?? data?.isManager ?? data?.ok ?? true),
+        managerName: data?.managerName ?? data?.manager_name ?? null,
+        error: data?.error ?? null,
+      };
     },
   });
 }
@@ -631,11 +639,11 @@ export function useActiveAssistance() {
   });
 }
 
-export function useVenueBrand() {
+export function useVenueSetup() {
   const tenantId = usePOSStore((s) => s.tenantId);
   return useQuery({
-    queryKey: ['venue', 'brand'],
-    queryFn: async (): Promise<string | null> => {
+    queryKey: ['venue', 'setup', tenantId],
+    queryFn: async () => {
       const API = getApiBase();
       try {
         const res = await fetch(`${API}/v1/setup/status`, {
@@ -643,14 +651,25 @@ export function useVenueBrand() {
         });
         if (!res.ok) return null;
         const body = await res.json().catch(() => ({}));
-        const name = body?.data?.restaurantName ?? body?.restaurantName;
-        return typeof name === 'string' && name.trim() ? name.trim() : null;
+        const setup = body?.data ?? body;
+        const name = setup?.restaurantName;
+        const count = setup?.tablesCount;
+        return {
+          restaurantName: typeof name === 'string' && name.trim() ? name.trim() : null,
+          tablesCount: setup?.setupCompleted === true && Number.isInteger(count) && count >= 0 && count <= 120
+            ? Number(count) : null,
+        };
       } catch {
         return null;
       }
     },
     staleTime: 60_000,
   });
+}
+
+export function useVenueBrand() {
+  const setup = useVenueSetup();
+  return { ...setup, data: setup.data?.restaurantName };
 }
 
 export function useDismissAssistance() {
@@ -724,5 +743,94 @@ export function useSeatSplitProgress(orderId: string | null, enabled: boolean) {
       }
     },
     retry: false,
+  });
+}
+
+export interface NativeZReport {
+  status: 'open' | 'closed';
+  zReportNumber: string;
+  cashReconciliation: {
+    openingFloatCents: number;
+    cashSalesCents: number;
+    expectedInDrawerCents: number;
+    actualCountedCents: number;
+    overShortCents: number;
+  };
+  voidsCount: number;
+  orderCount: number;
+  grossSalesCents: number;
+  closedBy?: { displayName: string };
+}
+
+export function useZReport() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  return useQuery<NativeZReport | null>({
+    queryKey: ['z-report', tenantId],
+    queryFn: async () => {
+      const API = getApiBase();
+      try {
+        const res = await fetch(`${API}/v1/reports/z-report`, {
+          headers: apiHeaders(tenantId),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => ({}));
+        return (body?.data ?? null) as NativeZReport | null;
+      } catch {
+        return null;
+      }
+    },
+    retry: false,
+  });
+}
+
+export interface DrawerCloseReceipt {
+  closed: boolean;
+  counted_cents?: number | null;
+  countedCents?: number | null;
+  variance_cents?: number | null;
+  varianceCents?: number | null;
+  expected_cash_cents?: number | null;
+  expectedCashCents?: number | null;
+}
+
+export function useCloseDrawer() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ countedCents, managerPin }: { countedCents: number; managerPin: string }) => {
+      const API = getApiBase();
+      const res = await fetch(`${API}/v1/drawers/close`, {
+        method: 'POST',
+        headers: apiHeaders(tenantId),
+        body: JSON.stringify({ countedCents, managerPin }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error?.message ?? `Drawer close failed (${res.status})`);
+      return (body?.data ?? body) as DrawerCloseReceipt;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['z-report'] });
+    },
+  });
+}
+
+export function useCloseZReport() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ managerPin, countedCashCents }: { managerPin: string; countedCashCents: number }) => {
+      const API = getApiBase();
+      const res = await fetch(`${API}/v1/reports/z-report/close`, {
+        method: 'POST',
+        headers: apiHeaders(tenantId),
+        body: JSON.stringify({ managerPin, countedCashCents }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error?.message ?? `Z-report close failed (${res.status})`);
+      return (body?.data ?? body) as NativeZReport;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['z-report'] });
+    },
   });
 }

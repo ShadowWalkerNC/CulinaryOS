@@ -278,6 +278,7 @@ fn serialize_order_for_ui(order: &OrderRecord) -> Value {
         "items": items,
         "subtotalCents": order.subtotal_cents,
         "subtotal_cents": order.subtotal_cents,
+        "pricingSource": "standalone",
         "taxCents": order.tax_cents,
         "tax_cents": order.tax_cents,
         "totalCents": order.total_cents,
@@ -448,7 +449,7 @@ impl StandaloneService {
             .route("/v1/payments/refund", post(non_pilot_route))
             .route("/v1/payments/connect/link", post(non_pilot_route))
             .route("/v1/orders/{id}/void", post(void_order_handler))
-            .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler))
+            .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler).patch(void_order_item_native_handler))
             .route("/v1/orders/{id}/pay", post(pay_order_native_handler))
             .route("/v1/orders/{id}/seat-split", get(get_seat_split_progress_handler))
             .route("/v1/orders/{id}/seat-split/settle-cash", post(settle_seat_cash_handler))
@@ -1423,18 +1424,21 @@ async fn cancel_seat_split_handler(
 #[serde(rename_all = "camelCase")]
 struct CloseDrawerBody {
     counted_cents: i64,
+    #[serde(default, deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn close_drawer(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseDrawerBody>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let drawer = guard.store.close_drawer(body.counted_cents)?;
-    ok(StatusCode::OK, json!(drawer))
+    // F-D4: drawer close seals money truth, so it requires the same
+    // manager-or-owner PIN gate as the Z-report close.
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let drawer = guard.store.close_drawer(body.counted_cents)?;
+        ok(StatusCode::OK, json!(drawer))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -1917,7 +1921,7 @@ fn format_z_report_payload(
         "financials": {
             "grossSalesCents": report.gross_sales_cents,
             "discountsCompsCents": report.discounts_cents,
-            "voidsTotalCents": 0,
+            "voidsTotalCents": report.voids_total_cents,
             "netSalesCents": report.net_sales_cents,
             "taxTotalCents": report.tax_collected_cents,
             "totalRevenueCents": total_revenue,
@@ -1987,7 +1991,7 @@ fn format_z_report_payload(
         "categorySales": [],
         "voidCompSummary": {
             "voidCount": report.voids_count,
-            "voidTotalCents": 0,
+            "voidTotalCents": report.voids_total_cents,
             "voidsByReason": {},
             "compCount": 0,
             "compTotalCents": 0,
@@ -4885,7 +4889,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       }
     });
 
-    fetch('/v1/settings')
+    fetch('/v1/setup/status')
       .then(r => r.json())
       .then(d => {
         if (d.data && d.data.restaurantName) {
@@ -4989,7 +4993,12 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     h1 { margin: 0 0 6px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
     .sub { margin: 0 0 24px; font-size: 13px; color: var(--muted); line-height: 1.5; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    @media (max-width: 600px) {
+      .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+      .footer-bar .btn { min-width: 0; padding-inline: 10px; }
+      .footer-bar { gap: 8px; }
+    }
     label {
       display: block; font-family: monospace; font-size: 11px;
       text-transform: uppercase; letter-spacing: 0.06em;
@@ -5102,7 +5111,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
           </div>
           <div>
             <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits, not 1234/5678)</label>
-            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required />
+            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required oninput="this.setCustomValidity('')" />
           </div>
         </div>
         <label>Select Restaurant Concept Template</label>
@@ -5129,11 +5138,11 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         <div class="grid-2">
           <div>
             <label for="tablesCount">Total Dining Room Tables</label>
-            <input id="tablesCount" type="number" value="16" min="0" max="120" />
+            <input id="tablesCount" type="number" value="16" min="0" max="120" required />
           </div>
           <div>
             <label for="taxRateBps">Sales Tax Rate (Basis Points, 825 = 8.25%)</label>
-            <input id="taxRateBps" type="number" value="825" min="0" max="2000" />
+            <input id="taxRateBps" type="number" value="825" min="0" max="2000" required />
           </div>
         </div>
         <div class="hw-row">
@@ -5237,6 +5246,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     }
 
     function renderStep() {
+      document.getElementById('setup-error').style.display = 'none';
       for (let i = 1; i <= 5; i++) {
         document.getElementById('step-' + i).classList.toggle('active', i === currentStep);
         const pill = document.getElementById('pill-' + i);
@@ -5256,6 +5266,15 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     }
 
     async function nextStep() {
+      if (currentStep === 1) {
+        const pin = document.getElementById('ownerPin');
+        pin.setCustomValidity(!/^\d{4,8}$/.test(pin.value) || pin.value === '1234' || pin.value === '5678'
+          ? 'Choose a non-default PIN with 4–8 digits.' : '');
+        if (!pin.reportValidity()) return;
+      }
+      if (currentStep === 2 &&
+          (!document.getElementById('tablesCount').reportValidity() ||
+           !document.getElementById('taxRateBps').reportValidity())) return;
       if (currentStep < 5) {
         currentStep++;
         renderStep();
@@ -5285,8 +5304,8 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         conceptPreset: selectedPreset,
         ownerName: document.getElementById('ownerName').value,
         ownerPin: document.getElementById('ownerPin').value,
-        tablesCount: Number(document.getElementById('tablesCount').value) || 16,
-        taxRateBps: Number(document.getElementById('taxRateBps').value) || 825,
+        tablesCount: Number(document.getElementById('tablesCount').value),
+        taxRateBps: Number(document.getElementById('taxRateBps').value || '825'),
         loadSampleData: document.getElementById('loadSampleData').checked,
         connectSaasDemo: document.getElementById('connectSaasDemo').checked
       };
@@ -6409,6 +6428,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawer_close_requires_manager_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("drawer-pin.db"),
+            Uuid::from_u128(77002),
+            "test".into(),
+        )
+        .unwrap();
+        let app = svc.clone().router();
+
+        // F-D4: no PIN and non-manager PIN are both rejected; the drawer stays open.
+        for body in [
+            json!({"countedCents": 20000}),
+            json!({"countedCents": 20000, "managerPin": ""}),
+            json!({"countedCents": 20000, "managerPin": "5678"}),
+            json!({"countedCents": 20000, "managerPin": "0000"}),
+        ] {
+            let (status, _) = test_request(&app, "POST", "/v1/drawers/close", Some(body), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        assert!(!svc.inner.lock().unwrap().store.is_drawer_closed());
+
+        // Owner PIN seals the drawer; untouched float closes with zero variance.
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20000, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        {
+            let guard = svc.inner.lock().unwrap();
+            assert!(guard.store.is_drawer_closed());
+            assert_eq!(guard.store.get_z_report().cash_variance_cents, 0);
+        }
+
+        // Same-count re-close is idempotent; a different count conflicts.
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20000, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20001, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
     async fn seat_split_http_enforces_auth_settles_seats_replays_and_cancels_with_manager_pin() {
         let dir = tempfile::tempdir().unwrap();
         let svc = StandaloneService::open(
@@ -6724,9 +6803,18 @@ mod tests {
         assert!(shell_html.contains("amber-rail"));
         assert!(shell_html.contains("/kds/station/expo"));
         assert!(shell_html.contains("/v1/reports/z-report/close"));
+        assert!(shell_html.contains("fetch('/v1/setup/status')"));
+        let (status, configured) = test_request(&app, "GET", "/v1/setup/status", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(configured["data"]["restaurantName"], "Amber Test Kitchen");
+        let (status, settings) = test_request(&app, "GET", "/v1/settings", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for key in ["restaurantName", "cityState", "conceptPreset", "tablesCount", "taxRateBps"] {
+            assert_eq!(settings["data"][key], configured["data"][key], "{key}");
+        }
 
         // Send order and verify KDS ticket gets live ISO-8601 timestamp != hardcoded Nov 15
-        let (s_ord, _) = test_request(
+        let (s_ord, order_res) = test_request(
             &app,
             "POST",
             "/v1/orders",
@@ -6739,6 +6827,11 @@ mod tests {
         )
         .await;
         assert_eq!(s_ord, StatusCode::CREATED);
+        let order = &order_res["data"];
+        let subtotal = order["subtotalCents"].as_i64().unwrap();
+        assert_eq!(order["pricingSource"], "standalone");
+        assert_eq!(order["taxCents"], (subtotal * 750 + 5000) / 10_000);
+        assert_eq!(order["totalCents"], subtotal + (subtotal * 750 + 5000) / 10_000);
         let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-amber-kds-1/send", None, None).await;
         assert_eq!(s_send, StatusCode::OK);
         let (s_tix, tix_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
