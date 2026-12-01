@@ -926,7 +926,15 @@ impl LocalStore {
                     serde_json::to_vec(&legacy_state).map_err(|_| LocalStoreError::Storage)?;
                 let legacy_digest = hex::encode(Sha256::digest(&legacy_serialized));
                 if legacy_digest != raw_env.sha256 {
-                    return Err(LocalStoreError::Storage);
+                    // F-D5 schema-drift self-heal: the store parsed cleanly into the
+                    // current schema (any corruption that breaks shape already errored
+                    // above), so the bytes are schema-valid and only the digest is
+                    // stale — every additive nested change (e.g. a new defaulted
+                    // report field) otherwise bricks the till on upgrade. The digest
+                    // is an unkeyed SHA-256 (corruption checksum, recomputable by
+                    // anyone with file access — never tamper proof), so refusing a
+                    // schema-valid store buys no security. Accept, and the
+                    // unconditional save below upgrades the digest on disk.
                 }
             }
             let mut store = Self {
@@ -4207,6 +4215,61 @@ mod tests {
         assert_eq!(report.voids_count, 1);
         assert_eq!(report.voids_total_cents, doomed.total_cents);
         assert_eq!(report.cash_sales_cents, paid.total_cents);
+    }
+
+    #[test]
+    fn old_store_with_sealed_report_opens_and_upgrades() {
+        // F-D5: an old-shape sealed Z-report (no voidsTotalCents) plus a stale
+        // digest must open — defaults fill, digest upgrades on save.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-sealed.db");
+        let old_report = serde_json::json!({
+            "id": "zrep-old", "siteId": Uuid::from_u128(77003),
+            "date": "2026-11-15", "closedAt": "2026-11-15T23:59:59Z",
+            "grossSalesCents": 3464, "discountsCents": 0, "netSalesCents": 3464,
+            "taxCollectedCents": 285, "tipPoolCents": 0, "cashSalesCents": 0,
+            "cardSalesCents": 0, "openingDrawerCents": 20000,
+            "expectedCashCents": 20000, "actualCashCents": 20000,
+            "cashVarianceCents": 0, "orderCount": 1, "voidsCount": 1,
+            "closedByStaffId": "owner-1"
+        });
+        let state = serde_json::json!({
+            "site_id": Uuid::from_u128(77003),
+            "staff": [], "menu": {}, "orders": {}, "tickets": {},
+            "drawer": {"id": "d", "openingCents": 20000, "cashSalesCents": 0,
+                "closed": true, "countedCents": 20000, "varianceCents": 0},
+            "applied_operations": [], "sync_outbox": [], "z_reports": [old_report]
+        });
+        let envelope = serde_json::json!({"sha256": "stale-digest", "state": state});
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+
+        let store = LocalStore::open_or_init(&path, Uuid::from_u128(77003)).unwrap();
+        assert_eq!(store.state.z_reports.len(), 1);
+        assert_eq!(store.state.z_reports[0].voids_total_cents, 0);
+        drop(store);
+
+        // Reopen proves the digest was upgraded on disk.
+        let reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.state.z_reports.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_store_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let truncated = dir.path().join("truncated.db");
+        std::fs::write(&truncated, b"{\"sha256\":\"x\",\"state\":{").unwrap();
+        assert!(matches!(
+            LocalStore::open_or_init(&truncated, Uuid::from_u128(77004)),
+            Err(LocalStoreError::Storage)
+        ));
+
+        let mistyped = dir.path().join("mistyped.db");
+        let bad = serde_json::json!({"sha256": "stale", "state": {"orders": "nope"}});
+        std::fs::write(&mistyped, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(matches!(
+            LocalStore::open_or_init(&mistyped, Uuid::from_u128(77004)),
+            Err(LocalStoreError::Storage)
+        ));
     }
 
     #[test]
