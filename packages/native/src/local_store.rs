@@ -257,6 +257,10 @@ fn default_depleted() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KitchenTicket {
@@ -373,36 +377,60 @@ pub struct PantryItemRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseOrderLine {
+    #[serde(default)]
     pub item_id: String,
     pub name: String,
+    #[serde(default)]
     pub quantity: f64,
+    #[serde(default)]
     pub unit: String,
+    #[serde(default)]
     pub unit_cost_cents: i64,
+    #[serde(default)]
     pub total_cents: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseOrderRecord {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub po_number: String,
     pub vendor_id: String,
+    #[serde(default)]
     pub vendor_name: String,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
     pub total_cents: i64,
+    #[serde(default)]
     pub lines: Vec<PurchaseOrderLine>,
+    #[serde(default)]
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VendorRecord {
+    #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub code: String,
+    #[serde(default)]
     pub contact_email: String,
+    #[serde(default)]
+    pub contact_name: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default)]
     pub min_order_cents: i64,
+    #[serde(default)]
     pub lead_time_days: i32,
+    #[serde(default)]
     pub categories: Vec<String>,
 }
 
@@ -2138,6 +2166,9 @@ impl LocalStore {
                     name: "Sysco Northeast".to_string(),
                     code: "SYSCO".to_string(),
                     contact_email: "orders.ne@sysco.com".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 50_000,
                     lead_time_days: 1,
                     categories: vec!["Dry Goods".to_string(), "Canned".to_string(), "Dairy".to_string()],
@@ -2147,6 +2178,9 @@ impl LocalStore {
                     name: "US Foods Metro".to_string(),
                     code: "USFOODS".to_string(),
                     contact_email: "dispatch@usfoods.com".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 75_000,
                     lead_time_days: 2,
                     categories: vec!["Meat".to_string(), "Poultry".to_string()],
@@ -2156,6 +2190,9 @@ impl LocalStore {
                     name: "Hudson Valley Organic Farm".to_string(),
                     code: "LOCAL-FARMS".to_string(),
                     contact_email: "fresh@hudsonfarm.org".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 20_000,
                     lead_time_days: 3,
                     categories: vec!["Produce".to_string(), "Dairy".to_string()],
@@ -2714,9 +2751,49 @@ impl LocalStore {
         if po.id.is_empty() {
             po.id = format!("po-{}", Uuid::new_v4().as_simple());
         }
+        // Server is money truth: resolve the vendor, fill the display name and
+        // PO number, and compute line + order totals in integer cents.
+        let vendor = self
+            .state
+            .vendors
+            .iter()
+            .find(|v| v.id == po.vendor_id)
+            .ok_or(LocalStoreError::NotFound("Vendor not found"))?;
+        if po.vendor_name.trim().is_empty() {
+            po.vendor_name = vendor.name.clone();
+        }
+        if po.po_number.trim().is_empty() {
+            po.po_number = format!("PO-{}", Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+        }
+        if po.created_at.trim().is_empty() {
+            po.created_at = crate::utc_now_iso8601();
+        }
+        po.total_cents = 0;
+        for line in po.lines.iter_mut() {
+            line.total_cents = (line.quantity * line.unit_cost_cents as f64).round() as i64;
+            po.total_cents += line.total_cents;
+        }
+        if po.status.trim().is_empty() {
+            po.status = "draft".to_string();
+        }
         self.state.purchase_orders.insert(po.id.clone(), po.clone());
         self.save()?;
         Ok(po)
+    }
+
+    pub fn add_vendor(&mut self, mut vendor: VendorRecord) -> Result<VendorRecord, LocalStoreError> {
+        if vendor.name.trim().is_empty() {
+            return Err(LocalStoreError::InvalidInput("Vendor name is required"));
+        }
+        if vendor.id.is_empty() {
+            vendor.id = format!("ven-{}", Uuid::new_v4().as_simple());
+        }
+        if self.state.vendors.iter().any(|v| v.id == vendor.id) {
+            return Err(LocalStoreError::Conflict("Vendor already exists"));
+        }
+        self.state.vendors.push(vendor.clone());
+        self.save()?;
+        Ok(vendor)
     }
 
     pub fn update_po_status(&mut self, po_id: &str, status: &str) -> Result<PurchaseOrderRecord, LocalStoreError> {

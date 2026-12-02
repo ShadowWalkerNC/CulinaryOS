@@ -7,7 +7,7 @@ use crate::{
     local_store::{
         calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, CourseHoldStatus, KitchenTicket, LocalStore,
         LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
-        TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
+        TicketStatus, TipDistributionMethod, TipParticipantInput, VendorRecord, WasteRecord,
     },
     unix_now, utc_now_iso8601,
 };
@@ -431,7 +431,8 @@ impl StandaloneService {
             .route("/v1/purchasing/orders", get(list_purchase_orders_handler).post(create_purchase_order_handler))
             .route("/v1/purchasing/purchase-orders", get(list_purchase_orders_handler).post(create_purchase_order_handler))
             .route("/v1/purchasing/purchase-orders/{id}/receive", post(receive_po_native_handler))
-            .route("/v1/purchasing/vendors", get(list_vendors_handler))
+            .route("/v1/purchasing/purchase-orders/{id}/status", post(set_po_status_handler))
+            .route("/v1/purchasing/vendors", get(list_vendors_handler).post(create_vendor_handler))
             .route("/v1/purchasing/items", get(list_purchasing_items_handler))
             .route("/v1/purchasing/order-guide", get(get_order_guide_handler))
             .route("/v1/purchasing/suggested-order", post(suggested_order_handler))
@@ -1815,6 +1816,37 @@ async fn list_vendors_handler(State(svc): State<StandaloneService>) -> ApiReply 
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let vendors = guard.store.list_vendors();
     ok(StatusCode::OK, json!({ "ok": true, "data": vendors }))
+}
+
+async fn create_vendor_handler(
+    State(svc): State<StandaloneService>,
+    Json(body): Json<VendorRecord>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let vendor = guard.store.add_vendor(body)?;
+    ok(StatusCode::CREATED, json!({ "ok": true, "data": vendor }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPoStatusBody {
+    status: String,
+}
+
+async fn set_po_status_handler(
+    State(svc): State<StandaloneService>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SetPoStatusBody>,
+) -> ApiReply {
+    const ALLOWED: [&str; 4] = ["draft", "sent", "received", "invoiced"];
+    if !ALLOWED.contains(&body.status.as_str()) {
+        return Err(LocalStoreError::InvalidInput(
+            "Status must be one of draft, sent, received, invoiced",
+        ).into());
+    }
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let po = guard.store.update_po_status(&id, &body.status)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": po }))
 }
 
 async fn list_purchasing_items_handler(State(svc): State<StandaloneService>) -> ApiReply {
@@ -6485,6 +6517,82 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn purchasing_vendors_and_orders_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("purchasing.db"),
+            Uuid::from_u128(77004),
+            "test".into(),
+        )
+        .unwrap();
+        let app = svc.clone().router();
+
+        // Create vendor: contact fields preserved, active defaults true.
+        let (status, created) = test_request(
+            &app,
+            "POST",
+            "/v1/purchasing/vendors",
+            Some(json!({"name": "Test Dairy", "contactEmail": "d@test.example", "contactName": "Jo", "phone": "555-0100"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let vendor_id = created["data"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["data"]["contactName"], "Jo");
+        assert_eq!(created["data"]["active"], true);
+
+        // Empty name rejected; duplicate id conflicts.
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/vendors", Some(json!({"name": ""})), None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/vendors", Some(json!({"id": vendor_id, "name": "Dup"})), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Create PO: server fills vendor name + PO number and computes totals.
+        let (status, po) = test_request(
+            &app,
+            "POST",
+            "/v1/purchasing/orders",
+            Some(json!({
+                "vendorId": vendor_id,
+                "lines": [
+                    {"itemId": "milk", "name": "Milk", "quantity": 2.0, "unit": "gal", "unitCostCents": 450, "totalCents": 0}
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(po["data"]["vendorName"], "Test Dairy");
+        assert!(po["data"]["poNumber"].as_str().unwrap().starts_with("PO-"));
+        assert_eq!(po["data"]["totalCents"], 900);
+        assert_eq!(po["data"]["lines"][0]["totalCents"], 900);
+        assert_eq!(po["data"]["status"], "draft");
+        let po_id = po["data"]["id"].as_str().unwrap().to_string();
+
+        // Unknown vendor rejected.
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/orders", Some(json!({"vendorId": "nope", "lines": []})), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Status machine: draft -> sent -> received -> invoiced; junk rejected.
+        for status in ["sent", "received", "invoiced"] {
+            let (code, updated) = test_request(
+                &app,
+                "POST",
+                &format!("/v1/purchasing/purchase-orders/{po_id}/status"),
+                Some(json!({"status": status})),
+                None,
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(updated["data"]["status"], status);
+        }
+        let (code, _) = test_request(&app, "POST", &format!("/v1/purchasing/purchase-orders/{po_id}/status"), Some(json!({"status": "shipped"})), None).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+        let (code, _) = test_request(&app, "POST", "/v1/purchasing/purchase-orders/nope/status", Some(json!({"status": "sent"})), None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
