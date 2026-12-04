@@ -144,6 +144,11 @@ Codex and Muse share this repository and this file. Read this ledger and `git st
 
 ## Ownership
 
+- 2026-12-04 (Dev): Shared developer skill update owns only
+  `.agents/skills/ci-triage`, `.agents/skills/container-smoke`, and
+  `.agents/skills/culinaryos-release-qa/SKILL.md`. CI triage, isolated
+  container checks, and installed pilot acceptance only. No runtime change.
+
 | Task | Owner | State | Scope |
 | --- | --- | --- | --- |
 | Dependency/build/runtime fixes and deployment | Codex | Active | Existing changed manifests/lockfile, Next compatibility, server Dockerfile, Web/Admin build commands, Railway settings |
