@@ -848,3 +848,10 @@ Codex ownership: root PROJECT.yaml only plus this evidence entry; completed in c
 - 2026-11-30 (Muse Code) VERIFIED (Cast, uncommitted) - cast.test 5/5, cargo test 34/34 (projection categories assertions inside display test), typecheck 4/4 (shared/display/admin/cli), display + admin builds exit 0, `display cast --board pickup` exits 1 with reason, `git diff --check` clean. NOT verified: physical Cast hardware (no device; trial checklist in docs), live CLI success path (no local server), sender SDK load (CDN at runtime).
 - 2026-11-30 (Muse Code) ADJUDICATION - C05r independent Rule 10 verdict on PR #31: APPROVE, BLOCKER 0. Fixed in-PR: receiver http(s)-only feed validation (RISK), castConnected event-only honesty (NIT), loadCastScript retry (NIT), CLI --api/--feed-tenant params (NIT), query-precedence tests via window stub (NIT). Deferred as follow-ups: ?tenant= UUID validation (pre-existing DisplayClient behavior, needs backend tenant semantics), toFixed(0) menu cents (pre-existing formatting, product/visual call), receiver ribbon overlap (cosmetic).
 - 2026-11-30 (Muse Code) VERIFIED (Cast adjudication) - cast.test 6/6, typecheck 3/3 (shared/display/cli), `display cast` prints full receiver URL incl. api/tenant/appId, diff-check clean. Pushed; CI rerun pending.
+
+- 2026-12-04 (Dev): Issue #18 desktop CI ownership is limited to
+  `.github/workflows/desktop-smoke.yml`, the desktop Rust integration test
+  `apps/desktop/src-tauri/tests/startup_smoke.rs`, and `docs/DESKTOP_CI.md`.
+  Scope: Windows/Linux binary startup and embedded readiness. No hosted
+  installer, POS/KDS UI, or deployment claim. Verify using Desktop smoke
+  Actions jobs and the command in the runbook.
