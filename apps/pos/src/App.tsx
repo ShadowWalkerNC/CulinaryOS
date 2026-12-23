@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { usePOSStore } from './lib/store';
-import { useOrder } from './lib/queries';
+import { useOrder, useVenueBrand } from './lib/queries';
 import { TablesView }   from './views/TablesView';
 import { OrderView }    from './views/OrderView';
 import { MenuView }     from './views/MenuView';
@@ -47,7 +47,8 @@ export function App() {
   }, [theme]);
 
   const isCheezies = typeof window !== 'undefined' ? (localStorage.getItem('culinaryos_active_profile') ?? 'cheezies') === 'cheezies' : true;
-  const brandName = isCheezies ? 'Cheezies Gourmet' : 'The Golden Fork Bistro';
+  const { data: venueName } = useVenueBrand();
+  const brandName = venueName ?? (isCheezies ? 'Cheezies Gourmet' : 'The Golden Fork Bistro');
   const stationLabel = isCheezies ? 'Food Truck Terminal #1' : 'Station #1 (Main FOH)';
 
   // 1. Force Lock Screen if no employee session is active

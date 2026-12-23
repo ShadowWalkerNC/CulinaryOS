@@ -5,10 +5,11 @@ use crate::{
         SaasAddon, SaasEntitlementPayload, SignedSaasGrant,
     },
     local_store::{
-        calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, KitchenTicket, LocalStore,
+        calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, CourseHoldStatus, KitchenTicket, LocalStore,
         LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
-        TicketStatus, TipDistributionMethod, TipParticipantInput, WasteRecord,
+        TicketStatus, TipDistributionMethod, TipParticipantInput, VendorRecord, WasteRecord,
     },
+    unix_now, utc_now_iso8601,
 };
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State},
@@ -30,7 +31,7 @@ use std::{
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -209,37 +210,6 @@ fn ok(status: StatusCode, data: Value) -> ApiReply {
     Ok((status, Json(json!({ "ok": true, "data": data }))))
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(1_700_000_000)
-}
-
-fn unix_secs_to_iso8601(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let time_of_day = secs % 86_400;
-    let hour = time_of_day / 3_600;
-    let minute = (time_of_day % 3_600) / 60;
-    let second = time_of_day % 60;
-    // Howard Hinnant civil-from-days algorithm in UTC.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
-fn utc_now_iso8601() -> String {
-    unix_secs_to_iso8601(unix_now())
-}
-
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
     let origin = req.headers().get(header::ORIGIN).filter(|origin| {
         origin.to_str().is_ok_and(|origin| {
@@ -308,6 +278,7 @@ fn serialize_order_for_ui(order: &OrderRecord) -> Value {
         "items": items,
         "subtotalCents": order.subtotal_cents,
         "subtotal_cents": order.subtotal_cents,
+        "pricingSource": "standalone",
         "taxCents": order.tax_cents,
         "tax_cents": order.tax_cents,
         "totalCents": order.total_cents,
@@ -323,6 +294,21 @@ fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &st
         TicketStatus::Queued => "queued",
         TicketStatus::Fired => "cooking",
         TicketStatus::Bumped => "bumped",
+    };
+    let hold_str = match ticket.course_hold_status {
+        CourseHoldStatus::Held => "held",
+        CourseHoldStatus::Fired => "fired",
+    };
+    let created_at = if ticket.created_at.is_empty() {
+        timestamp
+    } else {
+        ticket.created_at.as_str()
+    };
+    let fired_at = match (&ticket.fired_at, &ticket.course_hold_status) {
+        (Some(fired), _) => Value::String(fired.clone()),
+        // Legacy tickets staged before timestamps existed were fired at creation.
+        (None, CourseHoldStatus::Fired) => Value::String(timestamp.to_string()),
+        (None, CourseHoldStatus::Held) => Value::Null,
     };
     let items: Vec<Value> = ticket
         .items
@@ -349,12 +335,15 @@ fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &st
         "tableNumber": ticket.table_number,
         "table_number": ticket.table_number,
         "table_label": ticket.table_number,
-        "course_number": 1,
-        "course_hold_status": "fired",
+        "course": ticket.course_number,
+        "course_number": ticket.course_number,
+        "course_hold_status": hold_str,
+        "courseHoldStatus": hold_str,
         "station": ticket.station,
         "status": status_str,
-        "created_at": timestamp,
-        "fired_at": timestamp,
+        "created_at": created_at,
+        "createdAt": created_at,
+        "fired_at": fired_at,
         "items": items,
         "ticket_items": items,
     })
@@ -442,7 +431,8 @@ impl StandaloneService {
             .route("/v1/purchasing/orders", get(list_purchase_orders_handler).post(create_purchase_order_handler))
             .route("/v1/purchasing/purchase-orders", get(list_purchase_orders_handler).post(create_purchase_order_handler))
             .route("/v1/purchasing/purchase-orders/{id}/receive", post(receive_po_native_handler))
-            .route("/v1/purchasing/vendors", get(list_vendors_handler))
+            .route("/v1/purchasing/purchase-orders/{id}/status", post(set_po_status_handler))
+            .route("/v1/purchasing/vendors", get(list_vendors_handler).post(create_vendor_handler))
             .route("/v1/purchasing/items", get(list_purchasing_items_handler))
             .route("/v1/purchasing/order-guide", get(get_order_guide_handler))
             .route("/v1/purchasing/suggested-order", post(suggested_order_handler))
@@ -460,12 +450,13 @@ impl StandaloneService {
             .route("/v1/payments/refund", post(non_pilot_route))
             .route("/v1/payments/connect/link", post(non_pilot_route))
             .route("/v1/orders/{id}/void", post(void_order_handler))
-            .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler))
+            .route("/v1/orders/{id}/items/{item_id}/void", post(void_order_item_native_handler).patch(void_order_item_native_handler))
             .route("/v1/orders/{id}/pay", post(pay_order_native_handler))
             .route("/v1/orders/{id}/seat-split", get(get_seat_split_progress_handler))
             .route("/v1/orders/{id}/seat-split/settle-cash", post(settle_seat_cash_handler))
             .route("/v1/orders/{id}/seat-split/cancel", post(cancel_seat_split_handler))
-            .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler))
+            .route("/v1/orders/{id}/fire-course", post(fire_course_native_handler).patch(fire_course_native_handler))
+            .route("/v1/kds/tickets/{id}/fire-course", patch(fire_course_native_handler).post(fire_course_native_handler))
             .route("/v1/orders/drawer/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/open", post(hardware_kick_drawer_handler))
             .route("/v1/drawers/movement", post(drawer_movement_handler))
@@ -820,7 +811,7 @@ async fn setup_complete(
         addons.insert(SaasAddon::ManagedStripeConnect);
         let payload = SaasEntitlementPayload {
             grant_id: "alpha-pro-grant-001".to_string(),
-            customer_id: "cust-alley-katz-alpha".to_string(),
+            customer_id: "cust-northern-fixins-alpha".to_string(),
             site_id,
             plan_tier: "saas_pro".to_string(),
             addons,
@@ -1434,18 +1425,21 @@ async fn cancel_seat_split_handler(
 #[serde(rename_all = "camelCase")]
 struct CloseDrawerBody {
     counted_cents: i64,
+    #[serde(default, deserialize_with = "pin_field")]
+    manager_pin: String,
 }
 
 async fn close_drawer(
     State(svc): State<StandaloneService>,
+    client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseDrawerBody>,
 ) -> ApiReply {
-    let mut guard = svc
-        .inner
-        .lock()
-        .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let drawer = guard.store.close_drawer(body.counted_cents)?;
-    ok(StatusCode::OK, json!(drawer))
+    // F-D4: drawer close seals money truth, so it requires the same
+    // manager-or-owner PIN gate as the Z-report close.
+    with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        let drawer = guard.store.close_drawer(body.counted_cents)?;
+        ok(StatusCode::OK, json!(drawer))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -1530,7 +1524,7 @@ async fn cloud_demo_enroll(State(svc): State<StandaloneService>) -> ApiReply {
     addons.insert(SaasAddon::ManagedStripeConnect);
     let payload = SaasEntitlementPayload {
         grant_id: "alpha-pro-grant-001".to_string(),
-        customer_id: "cust-alley-katz-alpha".to_string(),
+        customer_id: "cust-northern-fixins-alpha".to_string(),
         site_id,
         plan_tier: "saas_pro".to_string(),
         addons,
@@ -1824,6 +1818,37 @@ async fn list_vendors_handler(State(svc): State<StandaloneService>) -> ApiReply 
     ok(StatusCode::OK, json!({ "ok": true, "data": vendors }))
 }
 
+async fn create_vendor_handler(
+    State(svc): State<StandaloneService>,
+    Json(body): Json<VendorRecord>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let vendor = guard.store.add_vendor(body)?;
+    ok(StatusCode::CREATED, json!({ "ok": true, "data": vendor }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPoStatusBody {
+    status: String,
+}
+
+async fn set_po_status_handler(
+    State(svc): State<StandaloneService>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SetPoStatusBody>,
+) -> ApiReply {
+    const ALLOWED: [&str; 4] = ["draft", "sent", "received", "invoiced"];
+    if !ALLOWED.contains(&body.status.as_str()) {
+        return Err(LocalStoreError::InvalidInput(
+            "Status must be one of draft, sent, received, invoiced",
+        ).into());
+    }
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let po = guard.store.update_po_status(&id, &body.status)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": po }))
+}
+
 async fn list_purchasing_items_handler(State(svc): State<StandaloneService>) -> ApiReply {
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
     let pantry = guard.store.list_pantry_items();
@@ -1928,7 +1953,7 @@ fn format_z_report_payload(
         "financials": {
             "grossSalesCents": report.gross_sales_cents,
             "discountsCompsCents": report.discounts_cents,
-            "voidsTotalCents": 0,
+            "voidsTotalCents": report.voids_total_cents,
             "netSalesCents": report.net_sales_cents,
             "taxTotalCents": report.tax_collected_cents,
             "totalRevenueCents": total_revenue,
@@ -1998,7 +2023,7 @@ fn format_z_report_payload(
         "categorySales": [],
         "voidCompSummary": {
             "voidCount": report.voids_count,
-            "voidTotalCents": 0,
+            "voidTotalCents": report.voids_total_cents,
             "voidsByReason": {},
             "compCount": 0,
             "compTotalCents": 0,
@@ -3034,17 +3059,42 @@ async fn post_86_native_handler(
 }
 
 async fn hold_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    ok(StatusCode::OK, json!({ "id": id, "status": "held", "course_hold_status": "held" }))
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let ticket = guard.store.hold_ticket(&id)?;
+    ok(
+        StatusCode::OK,
+        json!({
+            "ticketId": ticket.id,
+            "ticket_id": ticket.id,
+            "status": "queued",
+            "courseHoldStatus": "held",
+            "course_hold_status": "held"
+        }),
+    )
 }
 
 async fn fire_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    ok(StatusCode::OK, json!({ "id": id, "status": "cooking", "course_hold_status": "fired" }))
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let ticket = guard.store.fire_ticket(&id)?;
+    let fired_at = ticket.fired_at.clone().unwrap_or_else(utc_now_iso8601);
+    ok(
+        StatusCode::OK,
+        json!({
+            "ticketId": ticket.id,
+            "ticket_id": ticket.id,
+            "status": "fired",
+            "courseHoldStatus": "fired",
+            "course_hold_status": "fired",
+            "firedAt": fired_at,
+            "fired_at": fired_at
+        }),
+    )
 }
 
 async fn receive_po_native_handler(
@@ -3238,17 +3288,52 @@ async fn pay_order_native_handler(
 }
 
 async fn fire_course_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>,
     AxumPath(order_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiReply {
-    let course = body.get("course").and_then(|v| v.as_u64()).unwrap_or(2);
+    let course_value = body
+        .get("courseNumber")
+        .or_else(|| body.get("course_number"))
+        .or_else(|| body.get("course"));
+    let course = match course_value {
+        None => 2,
+        Some(v) => v.as_u64().filter(|n| *n > 0 && *n <= u32::MAX as u64).ok_or_else(|| {
+            ApiError::from(LocalStoreError::InvalidInput("courseNumber must be 2 or greater"))
+        })? as u32,
+    };
+    let fired_by = body
+        .get("serverName")
+        .or_else(|| body.get("server_name"))
+        .or_else(|| body.get("firedBy"))
+        .or_else(|| body.get("fired_by"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("server");
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let fired = guard.store.fire_course(&order_id, course, fired_by)?;
+    let fired_at = fired
+        .iter()
+        .filter_map(|t| t.fired_at.clone())
+        .next()
+        .unwrap_or_else(utc_now_iso8601);
+    let ticket_ids: Vec<&str> = fired.iter().map(|t| t.id.as_str()).collect();
     ok(
         StatusCode::OK,
         json!({
             "orderId": order_id,
+            "order_id": order_id,
+            "courseNumber": course,
+            "course_number": course,
             "courseFired": course,
-            "status": "fired"
+            "status": "fired",
+            "firedTickets": fired.len(),
+            "firedCount": fired.len(),
+            "firedBy": fired_by,
+            "fired_by": fired_by,
+            "firedAt": fired_at,
+            "fired_at": fired_at,
+            "ticketIds": ticket_ids,
+            "ticket_ids": ticket_ids
         }),
     )
 }
@@ -3281,7 +3366,7 @@ async fn auth_signup_native_handler(
         .get("restaurant_name")
         .or_else(|| body.get("restaurantName"))
         .and_then(|v| v.as_str())
-        .unwrap_or("Alley Katz Taproom & Kitchen");
+        .unwrap_or("Northern Fixins Food Truck");
     ok(
         StatusCode::CREATED,
         json!({
@@ -4836,7 +4921,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       }
     });
 
-    fetch('/v1/settings')
+    fetch('/v1/setup/status')
       .then(r => r.json())
       .then(d => {
         if (d.data && d.data.restaurantName) {
@@ -4940,7 +5025,12 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     h1 { margin: 0 0 6px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
     .sub { margin: 0 0 24px; font-size: 13px; color: var(--muted); line-height: 1.5; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    @media (max-width: 600px) {
+      .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
+      .footer-bar .btn { min-width: 0; padding-inline: 10px; }
+      .footer-bar { gap: 8px; }
+    }
     label {
       display: block; font-family: monospace; font-size: 11px;
       text-transform: uppercase; letter-spacing: 0.06em;
@@ -5039,11 +5129,11 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         <div class="grid-2">
           <div>
             <label for="restaurantName">Restaurant / Venue Name</label>
-            <input id="restaurantName" type="text" value="Alley Katz Taproom &amp; Kitchen" />
+            <input id="restaurantName" type="text" value="Northern Fixins Food Truck" />
           </div>
           <div>
             <label for="cityState">City &amp; State</label>
-            <input id="cityState" type="text" value="Cuyahoga Falls, OH" />
+            <input id="cityState" type="text" value="Bangor, ME" />
           </div>
         </div>
         <div class="grid-2">
@@ -5052,8 +5142,8 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
             <input id="ownerName" type="text" value="Nathaniel (Operator)" />
           </div>
           <div>
-            <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits)</label>
-            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required />
+            <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits, not 1234/5678)</label>
+            <input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required oninput="this.setCustomValidity('')" />
           </div>
         </div>
         <label>Select Restaurant Concept Template</label>
@@ -5080,11 +5170,11 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         <div class="grid-2">
           <div>
             <label for="tablesCount">Total Dining Room Tables</label>
-            <input id="tablesCount" type="number" value="16" min="0" max="120" />
+            <input id="tablesCount" type="number" value="16" min="0" max="120" required />
           </div>
           <div>
             <label for="taxRateBps">Sales Tax Rate (Basis Points, 825 = 8.25%)</label>
-            <input id="taxRateBps" type="number" value="825" min="0" max="2000" />
+            <input id="taxRateBps" type="number" value="825" min="0" max="2000" required />
           </div>
         </div>
         <div class="hw-row">
@@ -5172,6 +5262,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     <div style="font-family:monospace;font-size:12px;color:var(--muted);" id="step-counter">STEP 1 OF 5</div>
     <button type="button" id="btn-next" class="btn btn-primary" onclick="nextStep()">Continue Setup</button>
   </div>
+  <div id="setup-error" role="alert" style="display:none;max-width:960px;margin:12px auto 0;padding:12px 16px;border:1px solid var(--danger);border-radius:10px;background:rgba(220,38,38,.12);color:#fecaca;font-size:14px;"></div>
 
   <script>
     let currentStep = 1;
@@ -5187,6 +5278,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     }
 
     function renderStep() {
+      document.getElementById('setup-error').style.display = 'none';
       for (let i = 1; i <= 5; i++) {
         document.getElementById('step-' + i).classList.toggle('active', i === currentStep);
         const pill = document.getElementById('pill-' + i);
@@ -5206,14 +5298,37 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
     }
 
     async function nextStep() {
+      if (currentStep === 1) {
+        const pin = document.getElementById('ownerPin');
+        pin.setCustomValidity(!/^\d{4,8}$/.test(pin.value) || pin.value === '1234' || pin.value === '5678'
+          ? 'Choose a non-default PIN with 4–8 digits.' : '');
+        if (!pin.reportValidity()) return;
+      }
+      if (currentStep === 2 &&
+          (!document.getElementById('tablesCount').reportValidity() ||
+           !document.getElementById('taxRateBps').reportValidity())) return;
       if (currentStep < 5) {
         currentStep++;
         renderStep();
         return;
       }
       const btn = document.getElementById('btn-next');
+      const errBox = document.getElementById('setup-error');
+      const fail = (msg) => {
+        errBox.textContent = msg;
+        errBox.style.display = 'block';
+        btn.disabled = false;
+        btn.textContent = 'Complete Installation & Launch Workstation';
+      };
+      errBox.style.display = 'none';
       btn.disabled = true;
       btn.textContent = 'PROVISIONING WORKSTATION...';
+
+      const pinValue = (document.getElementById('ownerPin').value || '').trim();
+      if (!/^\d{4,8}$/.test(pinValue) || pinValue === '1234' || pinValue === '5678') {
+        fail('Owner PIN must be 4–8 digits and not a default (1234 / 5678). Go back to Step 1 to change it.');
+        return;
+      }
 
       const payload = {
         restaurantName: document.getElementById('restaurantName').value,
@@ -5221,8 +5336,8 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         conceptPreset: selectedPreset,
         ownerName: document.getElementById('ownerName').value,
         ownerPin: document.getElementById('ownerPin').value,
-        tablesCount: Number(document.getElementById('tablesCount').value) || 16,
-        taxRateBps: Number(document.getElementById('taxRateBps').value) || 825,
+        tablesCount: Number(document.getElementById('tablesCount').value),
+        taxRateBps: Number(document.getElementById('taxRateBps').value || '825'),
         loadSampleData: document.getElementById('loadSampleData').checked,
         connectSaasDemo: document.getElementById('connectSaasDemo').checked
       };
@@ -5236,11 +5351,13 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         const json = await res.json();
         if (json.ok && json.data && json.data.workstationUrl) {
           window.location.href = json.data.workstationUrl;
-        } else {
+        } else if (json.ok) {
           window.location.href = '/';
+        } else {
+          fail((json.error && json.error.message) || ('Setup failed (HTTP ' + res.status + '). Nothing was saved.'));
         }
       } catch (e) {
-        window.location.href = '/';
+        fail('Setup request failed: ' + (e && e.message ? e.message : 'network error') + '. Nothing was saved.');
       }
     }
   </script>
@@ -5251,6 +5368,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unix_secs_to_iso8601;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -5488,8 +5606,8 @@ mod tests {
         for (uri, body, expected) in [
             ("/v1/orders/drawer/open", None, &b"\x1bp\x00\x19\xfa"[..]),
             ("/v1/hardware/print", Some(json!({
-                "printerIp": addr.to_string(), "lines": ["Alley Katz", "Cash receipt"],
-            })), &b"\x1b@Alley Katz\nCash receipt\n\x1dVB\x00"[..]),
+                "printerIp": addr.to_string(), "lines": ["Northern Fixins", "Cash receipt"],
+            })), &b"\x1b@Northern Fixins\nCash receipt\n\x1dVB\x00"[..]),
             ("/v1/hardware/print", Some(json!({
                 "ip": addr.ip().to_string(), "port": addr.port(), "rawBase64": "G0BUZXN0Cg==",
             })), &b"\x1b@Test\n"[..]),
@@ -5880,7 +5998,7 @@ mod tests {
                         .uri("/v1/webhooks/endpoints")
                         .header("content-type", "application/json")
                         .body(Body::from(
-                            r#"{"id":"wh-ep-custom-99","url":"https://erp.alleykatz.io/hooks","description":"Alley Katz ERP Sync","events":["order.paid","z_report.closed"]}"#,
+                            r#"{"id":"wh-ep-custom-99","url":"https://erp.northernfixins.io/hooks","description":"Northern Fixins ERP Sync","events":["order.paid","z_report.closed"]}"#,
                         ))
                         .unwrap(),
                 )
@@ -5909,7 +6027,7 @@ mod tests {
                         .uri("/v1/commissary/transfers/request")
                         .header("content-type", "application/json")
                         .body(Body::from(
-                            r#"{"id":"trf-777","fromUnit":"Central Commissary","toUnit":"Alley Katz Taproom","totalCostCents":64000,"itemsCount":8}"#,
+                            r#"{"id":"trf-777","fromUnit":"Central Commissary","toUnit":"Northern Fixins","totalCostCents":64000,"itemsCount":8}"#,
                         ))
                         .unwrap(),
                 )
@@ -6342,6 +6460,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawer_close_requires_manager_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("drawer-pin.db"),
+            Uuid::from_u128(77002),
+            "test".into(),
+        )
+        .unwrap();
+        let app = svc.clone().router();
+
+        // F-D4: no PIN and non-manager PIN are both rejected; the drawer stays open.
+        for body in [
+            json!({"countedCents": 20000}),
+            json!({"countedCents": 20000, "managerPin": ""}),
+            json!({"countedCents": 20000, "managerPin": "5678"}),
+            json!({"countedCents": 20000, "managerPin": "0000"}),
+        ] {
+            let (status, _) = test_request(&app, "POST", "/v1/drawers/close", Some(body), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        assert!(!svc.inner.lock().unwrap().store.is_drawer_closed());
+
+        // Owner PIN seals the drawer; untouched float closes with zero variance.
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20000, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        {
+            let guard = svc.inner.lock().unwrap();
+            assert!(guard.store.is_drawer_closed());
+            assert_eq!(guard.store.get_z_report().cash_variance_cents, 0);
+        }
+
+        // Same-count re-close is idempotent; a different count conflicts.
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20000, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = test_request(
+            &app,
+            "POST",
+            "/v1/drawers/close",
+            Some(json!({"countedCents": 20001, "managerPin": "1234"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn purchasing_vendors_and_orders_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = StandaloneService::open(
+            &dir.path().join("purchasing.db"),
+            Uuid::from_u128(77004),
+            "test".into(),
+        )
+        .unwrap();
+        let app = svc.clone().router();
+
+        // Create vendor: contact fields preserved, active defaults true.
+        let (status, created) = test_request(
+            &app,
+            "POST",
+            "/v1/purchasing/vendors",
+            Some(json!({"name": "Test Dairy", "contactEmail": "d@test.example", "contactName": "Jo", "phone": "555-0100"})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let vendor_id = created["data"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["data"]["contactName"], "Jo");
+        assert_eq!(created["data"]["active"], true);
+
+        // Empty name rejected; duplicate id conflicts.
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/vendors", Some(json!({"name": ""})), None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/vendors", Some(json!({"id": vendor_id, "name": "Dup"})), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Create PO: server fills vendor name + PO number and computes totals.
+        let (status, po) = test_request(
+            &app,
+            "POST",
+            "/v1/purchasing/orders",
+            Some(json!({
+                "vendorId": vendor_id,
+                "lines": [
+                    {"itemId": "milk", "name": "Milk", "quantity": 2.0, "unit": "gal", "unitCostCents": 450, "totalCents": 0}
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(po["data"]["vendorName"], "Test Dairy");
+        assert!(po["data"]["poNumber"].as_str().unwrap().starts_with("PO-"));
+        assert_eq!(po["data"]["totalCents"], 900);
+        assert_eq!(po["data"]["lines"][0]["totalCents"], 900);
+        assert_eq!(po["data"]["status"], "draft");
+        let po_id = po["data"]["id"].as_str().unwrap().to_string();
+
+        // Unknown vendor rejected.
+        let (status, _) = test_request(&app, "POST", "/v1/purchasing/orders", Some(json!({"vendorId": "nope", "lines": []})), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Status machine: draft -> sent -> received -> invoiced; junk rejected.
+        for status in ["sent", "received", "invoiced"] {
+            let (code, updated) = test_request(
+                &app,
+                "POST",
+                &format!("/v1/purchasing/purchase-orders/{po_id}/status"),
+                Some(json!({"status": status})),
+                None,
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(updated["data"]["status"], status);
+        }
+        let (code, _) = test_request(&app, "POST", &format!("/v1/purchasing/purchase-orders/{po_id}/status"), Some(json!({"status": "shipped"})), None).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+        let (code, _) = test_request(&app, "POST", "/v1/purchasing/purchase-orders/nope/status", Some(json!({"status": "sent"})), None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn seat_split_http_enforces_auth_settles_seats_replays_and_cancels_with_manager_pin() {
         let dir = tempfile::tempdir().unwrap();
         let svc = StandaloneService::open(
@@ -6657,9 +6911,18 @@ mod tests {
         assert!(shell_html.contains("amber-rail"));
         assert!(shell_html.contains("/kds/station/expo"));
         assert!(shell_html.contains("/v1/reports/z-report/close"));
+        assert!(shell_html.contains("fetch('/v1/setup/status')"));
+        let (status, configured) = test_request(&app, "GET", "/v1/setup/status", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(configured["data"]["restaurantName"], "Amber Test Kitchen");
+        let (status, settings) = test_request(&app, "GET", "/v1/settings", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for key in ["restaurantName", "cityState", "conceptPreset", "tablesCount", "taxRateBps"] {
+            assert_eq!(settings["data"][key], configured["data"][key], "{key}");
+        }
 
         // Send order and verify KDS ticket gets live ISO-8601 timestamp != hardcoded Nov 15
-        let (s_ord, _) = test_request(
+        let (s_ord, order_res) = test_request(
             &app,
             "POST",
             "/v1/orders",
@@ -6672,6 +6935,11 @@ mod tests {
         )
         .await;
         assert_eq!(s_ord, StatusCode::CREATED);
+        let order = &order_res["data"];
+        let subtotal = order["subtotalCents"].as_i64().unwrap();
+        assert_eq!(order["pricingSource"], "standalone");
+        assert_eq!(order["taxCents"], (subtotal * 750 + 5000) / 10_000);
+        assert_eq!(order["totalCents"], subtotal + (subtotal * 750 + 5000) / 10_000);
         let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-amber-kds-1/send", None, None).await;
         assert_eq!(s_send, StatusCode::OK);
         let (s_tix, tix_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
@@ -6772,5 +7040,167 @@ mod tests {
             !first_item["available"].as_bool().unwrap()
         );
         assert!(menu_res["data"]["updatedAt"].is_string());
+    }
+
+    #[tokio::test]
+    async fn fire_course_endpoints_release_held_courses_with_unified_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("fire-course-test.db");
+        let svc = StandaloneService::open(&db_path, Uuid::from_u128(4242), "test-secret".into()).unwrap();
+        let app = svc.clone().router();
+
+        let (s_create, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-fire-http",
+                "tableNumber": "T7",
+                "items": [
+                    { "menuItemId": "item-caesar", "quantity": 1, "seat": 1, "course": 1 },
+                    { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 2 },
+                    { "menuItemId": "item-tiramisu", "quantity": 1, "seat": 1, "course": 3 }
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_create, StatusCode::CREATED);
+
+        let (s_send, send_res) = test_request(&app, "PATCH", "/v1/orders/ord-fire-http/send", None, None).await;
+        assert_eq!(s_send, StatusCode::OK);
+        let sent = send_res["data"]["tickets"].as_array().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.iter().filter(|t| t["course_hold_status"] == "held").count(), 2);
+        assert_eq!(sent.iter().filter(|t| t["course_hold_status"] == "fired").count(), 1);
+
+        // POS path: PATCH /v1/kds/tickets/:orderId/fire-course (was 404 before).
+        let (s_fire2, fire2) = test_request(
+            &app,
+            "PATCH",
+            "/v1/kds/tickets/ord-fire-http/fire-course",
+            Some(json!({ "courseNumber": 2, "serverName": "ana" })),
+            None,
+        )
+        .await;
+        assert_eq!(s_fire2, StatusCode::OK);
+        assert_eq!(fire2["data"]["orderId"], "ord-fire-http");
+        assert_eq!(fire2["data"]["courseNumber"], 2);
+        assert_eq!(fire2["data"]["courseFired"], 2);
+        assert_eq!(fire2["data"]["firedTickets"], 1);
+        assert_eq!(fire2["data"]["firedCount"], 1);
+        assert_eq!(fire2["data"]["firedBy"], "ana");
+        assert!(fire2["data"]["firedAt"].is_string());
+
+        // CLI path: POST /v1/orders/:id/fire-course with snake_case keys.
+        let (s_fire3, fire3) = test_request(
+            &app,
+            "POST",
+            "/v1/orders/ord-fire-http/fire-course",
+            Some(json!({ "course_number": 3 })),
+            None,
+        )
+        .await;
+        assert_eq!(s_fire3, StatusCode::OK);
+        assert_eq!(fire3["data"]["course_number"], 3);
+        assert_eq!(fire3["data"]["firedTickets"], 1);
+        assert_eq!(fire3["data"]["fired_by"], "server");
+
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let listed = list_res["data"].as_array().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|t| t["course_hold_status"] == "fired"));
+        assert!(listed.iter().all(|t| t["fired_at"].is_string() && t["created_at"].is_string()));
+
+        // Repeat fire finds no held tickets: honest 404, never a duplicate fire.
+        let (s_refire, _) = test_request(
+            &app,
+            "PATCH",
+            "/v1/kds/tickets/ord-fire-http/fire-course",
+            Some(json!({ "courseNumber": 2 })),
+            None,
+        )
+        .await;
+        assert_eq!(s_refire, StatusCode::NOT_FOUND);
+
+        // Contract guards: course 1, unparseable course, unknown order.
+        for (method, uri, body, expected) in [
+            ("PATCH", "/v1/kds/tickets/ord-fire-http/fire-course", json!({ "courseNumber": 1 }), StatusCode::UNPROCESSABLE_ENTITY),
+            ("PATCH", "/v1/kds/tickets/ord-fire-http/fire-course", json!({ "courseNumber": "two" }), StatusCode::UNPROCESSABLE_ENTITY),
+            ("PATCH", "/v1/kds/tickets/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
+            ("POST", "/v1/orders/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
+        ] {
+            let (status, _) = test_request(&app, method, uri, Some(body), None).await;
+            assert_eq!(status, expected, "unexpected status for {method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hold_and_fire_ticket_endpoints_mutate_rail_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("hold-fire-test.db");
+        let svc = StandaloneService::open(&db_path, Uuid::from_u128(4343), "test-secret".into()).unwrap();
+        let app = svc.clone().router();
+
+        let (s_create, _) = test_request(
+            &app,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "orderId": "ord-hold-http",
+                "tableNumber": "T3",
+                "items": [{ "menuItemId": "item-caesar", "quantity": 1, "seat": 1, "course": 1 }]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(s_create, StatusCode::CREATED);
+        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-hold-http/send", None, None).await;
+        assert_eq!(s_send, StatusCode::OK);
+
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let ticket_id = list_res["data"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(list_res["data"][0]["course_hold_status"], "fired");
+
+        let (s_hold, hold_res) = test_request(
+            &app,
+            "PATCH",
+            &format!("/v1/kds/tickets/{ticket_id}/hold"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_hold, StatusCode::OK);
+        assert_eq!(hold_res["data"]["status"], "queued");
+        assert_eq!(hold_res["data"]["course_hold_status"], "held");
+
+        let (_, relist) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        assert_eq!(relist["data"][0]["course_hold_status"], "held");
+        assert_eq!(relist["data"][0]["status"], "queued");
+
+        let (s_fire, fire_res) = test_request(
+            &app,
+            "PATCH",
+            &format!("/v1/kds/tickets/{ticket_id}/fire"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s_fire, StatusCode::OK);
+        assert_eq!(fire_res["data"]["status"], "fired");
+        assert_eq!(fire_res["data"]["course_hold_status"], "fired");
+        assert!(fire_res["data"]["fired_at"].is_string());
+
+        for action in ["hold", "fire"] {
+            let (status, _) = test_request(
+                &app,
+                "PATCH",
+                &format!("/v1/kds/tickets/tkt-nope/{action}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
     }
 }

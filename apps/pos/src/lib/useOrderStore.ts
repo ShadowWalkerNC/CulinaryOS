@@ -3,10 +3,9 @@
 // Replaces polling. Initial fetch once; all updates are push.
 // ============================================================
 
-import { useState, useEffect, useCallback } from 'react';
-import { supabase } from './supabase';
+import { useState, useEffect } from 'react';
 import { usePOSStore } from './store';
-import { useRealtimeOrders, type Order, getApiBase, apiHeaders } from '@culinaryos/shared';
+import { type Order, getApiBase, apiHeaders } from '@culinaryos/shared';
 import { getMockOrders } from './mockDb';
 
 const ACTIVE_STATUSES = ['open', 'sent', 'in-progress', 'ready', 'served'];
@@ -63,31 +62,6 @@ export function useOrderStore() {
     };
   }, [tenantId]);
 
-  // ---- Realtime handlers ----
-
-  const handleInsert = useCallback((order: Order) => {
-    if (!ACTIVE_STATUSES.includes(order.status)) return;
-    setOrders((prev) => {
-      if (prev.find((o) => o.id === order.id)) return prev;
-      return [...prev, order];
-    });
-  }, []);
-
-  const handleUpdate = useCallback((order: Order) => {
-    setOrders((prev) => {
-      // Remove if no longer active (paid / voided)
-      if (!ACTIVE_STATUSES.includes(order.status)) {
-        return prev.filter((o) => o.id !== order.id);
-      }
-      const idx = prev.findIndex((o) => o.id === order.id);
-      if (idx === -1) return [...prev, order]; // newly active
-      const next = [...prev];
-      next[idx] = { ...next[idx], ...order };
-      return next;
-    });
-  }, []);
-
-  useRealtimeOrders(supabase, tenantId, handleInsert, handleUpdate);
-
+  // ---- Live updates: server poll (5s) + mock-db events above. No push channel.
   return { orders, loading, error };
 }

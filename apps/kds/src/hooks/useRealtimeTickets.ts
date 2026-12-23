@@ -1,25 +1,12 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { KitchenTicket, TicketStatus } from '../types';
+import type { KitchenTicket } from '../types';
 import {
-  KDS_ACTIVE_STATUSES,
   resolveDbStations,
   stationLabel,
   uiStationFromDb,
   apiHeaders,
   getApiBase,
 } from '@culinaryos/shared';
-
-let supabase: SupabaseClient | null = null;
-try {
-  const url = import.meta.env.VITE_SUPABASE_URL;
-  const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
-  if (url && key && !url.includes('your-project')) {
-    supabase = createClient(url, key);
-  }
-} catch {
-  // Supabase not available — app will render in demo/offline mode
-}
 
 const TENANT_ID = import.meta.env.VITE_TENANT_ID as string | undefined;
 
@@ -64,6 +51,7 @@ const INITIAL_DEMO_TICKETS: KitchenTicket[] = [
       { id: 'i-3', name: 'Ribeye Steak 12oz', quantity: 1, modifiers: ['Medium Rare', 'Herb Butter'], notes: 'Sauce on side' }
     ],
     createdAt: new Date(Date.now() - 650 * 1000).toISOString(),
+    firedAt: new Date(Date.now() - 650 * 1000).toISOString(),
     elapsedSeconds: 650
   },
   {
@@ -219,12 +207,12 @@ function rowToTicket(row: any): KitchenTicket {
     stationId:        stationIdStr,
     stationName:      row.station_name ?? stationLabel(stationIdStr ?? dbStation),
     items:            itemsSource.map((i: any) => ({
-                            id:        i.id,
-                            name:      i.menu_item_name ?? i.name ?? '?',
-                            quantity:  i.quantity,
-                            modifiers: i.modifiers ?? [],
-                            notes:     i.notes ?? undefined,
-                          })),
+                        id:        i.id,
+                        name:      i.menu_item_name ?? i.name ?? '?',
+                        quantity:  i.quantity,
+                        modifiers: i.modifiers ?? [],
+                        notes:     i.notes ?? undefined,
+                      })),
     createdAt:        row.created_at,
     firedAt:          row.fired_at ?? undefined,
     bumpedAt:         row.bumped_at ?? undefined,
@@ -233,7 +221,8 @@ function rowToTicket(row: any): KitchenTicket {
 }
 
 /**
- * Subscribes to kitchen_tickets for the given station via Supabase Realtime or local demo state.
+ * Kitchen tickets for the given station, polled from the native API.
+ * Falls back to local demo state when the API is unreachable.
  */
 export function useRealtimeTickets(stationId: string) {
   const [tickets, setTickets]   = useState<KitchenTicket[]>([]);
@@ -249,76 +238,25 @@ export function useRealtimeTickets(stationId: string) {
 
   useEffect(() => {
     let mounted = true;
-    const ACTIVE: TicketStatus[] = [...KDS_ACTIVE_STATUSES];
-
-    if (!supabase) {
-      // Demo / offline: poll API mock kitchen store so POS fires appear on KDS
-      const API = getApiBase();
-
-      const applyDemoFallback = () => {
-        let filtered: KitchenTicket[] = [];
-        if (stationId === 'expo') {
-          filtered = globalDemoTickets;
-        } else if (stationId === 'all') {
-          filtered = globalDemoTickets.filter(t => t.courseHoldStatus === 'fired');
-        } else {
-          filtered = globalDemoTickets.filter(
-            t => matchesStation(t.station ?? t.stationId, stationId) && t.courseHoldStatus === 'fired'
-          );
-        }
-        if (mounted) {
-          setTickets(filtered.map(t => ({ ...t, elapsedSeconds: elapsed(t) })));
-        }
-      };
-
-      const pollApi = async () => {
-        try {
-          const qs = new URLSearchParams();
-          if (stationId !== 'all' && stationId !== 'expo' && !/^\d+$/.test(stationId)) {
-            qs.set('station', stationId);
-          }
-          const res = await fetch(`${API}/v1/kds/tickets?${qs}`, {
-            headers: apiHeaders(TENANT_ID),
-          });
-          if (!res.ok) {
-            applyDemoFallback();
-            return;
-          }
-          const json = await res.json();
-          let rows: any[] = json.data ?? [];
-          if (stationId === 'all') {
-            rows = rows.filter((r) => r.course_hold_status === 'fired');
-          } else if (stationId !== 'expo') {
-            rows = rows.filter(
-              (r) =>
-                matchesStation(r.station, stationId) && r.course_hold_status === 'fired'
-            );
-          }
-          if (!mounted) return;
-          setTickets(rows.map(rowToTicket));
-          setError(null);
-        } catch {
-          applyDemoFallback();
-          if (mounted) setError(null);
-        } finally {
-          if (mounted) setLoading(false);
-        }
-      };
-
-      setLoading(true);
-      pollApi();
-      const pollRef = setInterval(pollApi, 2000);
-      timerRef.current = setInterval(tick, 1000);
-      return () => {
-        mounted = false;
-        clearInterval(pollRef);
-        if (timerRef.current) clearInterval(timerRef.current);
-      };
-    }
-
     const API = getApiBase();
 
-    async function fetchInitial() {
+    const applyDemoFallback = () => {
+      let filtered: KitchenTicket[] = [];
+      if (stationId === 'expo') {
+        filtered = globalDemoTickets;
+      } else if (stationId === 'all') {
+        filtered = globalDemoTickets.filter(t => t.courseHoldStatus === 'fired');
+      } else {
+        filtered = globalDemoTickets.filter(
+          t => matchesStation(t.station ?? t.stationId, stationId) && t.courseHoldStatus === 'fired'
+        );
+      }
+      if (mounted) {
+        setTickets(filtered.map(t => ({ ...t, elapsedSeconds: elapsed(t) })));
+      }
+    };
+
+    const pollApi = async () => {
       try {
         const qs = new URLSearchParams();
         if (stationId !== 'all' && stationId !== 'expo' && !/^\d+$/.test(stationId)) {
@@ -327,170 +265,38 @@ export function useRealtimeTickets(stationId: string) {
         const res = await fetch(`${API}/v1/kds/tickets?${qs}`, {
           headers: apiHeaders(TENANT_ID),
         });
-        if (res.ok) {
-          const json = await res.json();
-          let rows: any[] = json.data ?? [];
-          if (stationId === 'all') {
-            rows = rows.filter((r) => r.course_hold_status === 'fired');
-          } else if (stationId !== 'expo') {
-            rows = rows.filter(
-              (r) =>
-                matchesStation(r.station, stationId) && r.course_hold_status === 'fired'
-            );
-          }
-          if (!mounted) return;
-          setTickets(rows.map(rowToTicket));
-          setError(null);
-          setLoading(false);
+        if (!res.ok) {
+          applyDemoFallback();
           return;
         }
-      } catch {
-        // Fallback below
-      }
-
-      let query = supabase!
-        .from('kitchen_tickets')
-        .select('*, ticket_items(*)')
-        .in('status', ACTIVE)
-        .order('created_at', { ascending: true });
-
-      if (TENANT_ID) {
-        query = query.eq('tenant_id', TENANT_ID);
-      }
-
-      if (stationId === 'expo') {
-        // Expo pass: all stations
-      } else if (stationId === 'all') {
-        query = query.eq('course_hold_status', 'fired');
-      } else {
-        const stations = resolveDbStations(stationId);
-        query = query.eq('course_hold_status', 'fired').in('station', stations);
-      }
-
-      const { data, error: fetchErr } = await query;
-
-      if (!mounted) return;
-      if (fetchErr) { setError(fetchErr.message); setLoading(false); return; }
-      setTickets((data ?? []).map(rowToTicket));
-      setLoading(false);
-    }
-
-    let lastAckId: string | null = null;
-
-    async function catchUpPendingPush() {
-      if (!TENANT_ID) return;
-      try {
-        const qs = new URLSearchParams();
-        if (lastAckId) qs.set('since', lastAckId);
-        if (stationId !== 'all' && stationId !== 'expo') qs.set('station', stationId);
-        const res = await fetch(`${API}/v1/kds/pending-push?${qs}`, {
-          headers: apiHeaders(TENANT_ID),
-        });
-        if (!res.ok) return;
         const json = await res.json();
-        const rows = json.data ?? [];
-        if (!rows.length) return;
-        const ids: string[] = [];
-        for (const row of rows) {
-          ids.push(row.id);
-          lastAckId = row.id;
-          const ticket = row.payload?.ticketId
-            ? {
-                id: row.payload.ticketId,
-                order_id: row.payload.orderId,
-                station: row.payload.station ?? row.station_id,
-                status: row.payload.status ?? 'fired',
-                course_number: row.payload.courseNumber ?? 1,
-                course_hold_status: row.event_type?.includes('held') ? 'held' : 'fired',
-                created_at: row.created_at,
-                tenant_id: row.tenant_id,
-                ticket_items: [],
-              }
-            : null;
-          if (ticket && matchesStation(ticket.station, stationId)) {
-            setTickets((prev) => {
-              if (prev.some((t) => t.id === ticket.id)) return prev;
-              return [...prev, rowToTicket(ticket)];
-            });
-          }
+        let rows: any[] = json.data ?? [];
+        if (stationId === 'all') {
+          rows = rows.filter((r) => r.course_hold_status === 'fired');
+        } else if (stationId !== 'expo') {
+          rows = rows.filter(
+            (r) =>
+              matchesStation(r.station, stationId) && r.course_hold_status === 'fired'
+          );
         }
-        if (ids.length) {
-          await fetch(`${API}/v1/kds/pending-push/ack`, {
-            method: 'POST',
-            headers: apiHeaders(TENANT_ID),
-            body: JSON.stringify({ ids }),
-          });
-        }
+        if (!mounted) return;
+        setTickets(rows.map(rowToTicket));
+        setError(null);
       } catch {
-        // non-fatal
+        applyDemoFallback();
+        if (mounted) setError(null);
+      } finally {
+        if (mounted) setLoading(false);
       }
-    }
+    };
 
-    fetchInitial();
-    catchUpPendingPush();
-
-    const channelName = TENANT_ID
-      ? `kds:tickets:${TENANT_ID}:${stationId}`
-      : `kds-station-${stationId}`;
-
-    const filter = TENANT_ID ? `tenant_id=eq.${TENANT_ID}` : undefined;
-
-    const channel = supabase!
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'kitchen_tickets',
-          ...(filter ? { filter } : {}),
-        },
-        (payload) => {
-          if (!mounted) return;
-          const row = payload.new as any;
-          if (!row?.id) {
-            if (payload.eventType === 'DELETE' && (payload.old as any)?.id) {
-              setTickets((prev) => prev.filter((t) => t.id !== (payload.old as any).id));
-            }
-            return;
-          }
-          if (TENANT_ID && row.tenant_id && row.tenant_id !== TENANT_ID) return;
-          if (!matchesStation(row.station, stationId) && stationId !== 'all' && stationId !== 'expo') return;
-
-          setTickets((prev) => {
-            if (['voided', 'bumped'].includes(row.status)) {
-              return prev.filter((t) => t.id !== row.id);
-            }
-            if (stationId !== 'expo' && row.course_hold_status === 'held') {
-              return prev.filter((t) => t.id !== row.id);
-            }
-            // Realtime payloads lack joined ticket_items — preserve existing items
-            const updated = rowToTicket(row);
-            const exists  = prev.find((t) => t.id === row.id);
-            if (exists) {
-              if (!updated.items.length && exists.items.length) {
-                updated.items = exists.items;
-              }
-              return prev.map((t) => (t.id === row.id ? updated : t));
-            }
-            return [...prev, updated].sort((a, b) => (a.elapsedSeconds ?? 0) - (b.elapsedSeconds ?? 0));
-          });
-        }
-      )
-      .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          fetchInitial();
-          catchUpPendingPush();
-        }
-      });
-
+    setLoading(true);
+    pollApi();
+    const pollRef = setInterval(pollApi, 2000);
     timerRef.current = setInterval(tick, 1000);
-    const pollInterval = setInterval(fetchInitial, 4000);
-
     return () => {
       mounted = false;
-      clearInterval(pollInterval);
-      supabase!.removeChannel(channel);
+      clearInterval(pollRef);
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [stationId, tick]);

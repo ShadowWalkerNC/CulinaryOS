@@ -22,7 +22,7 @@ core driver. Security and money-accuracy outrank shipping speed.
 ### Repo Facts (verify against main before acting)
 - Monorepo: pnpm workspaces + Turborepo, TypeScript + Rust Cargo workspace (`packages/native`, `packages/hardware/daemon`, `apps/desktop/src-tauri`). Apps: `pos`, `kds`, `admin`, `desktop`,
   `web`, `marketing`, `ops`, `recipeos`, `kitchenkit`, `server` (Hono).
-- Pilot 1 & Native Rust Authority: Pilot 1 = **Alley Katz** (`R02b`/Issue #18) running single-station (`127.0.0.1:3000`) whole-check cash + Z-report on the existing `"CulinaryOS"` React UI + Rust `packages/native/src/standalone.rs`. Post-pilot multi-terminal LAN & Cloud authority is **Rust `packages/native/src/site.rs` + PostgreSQL migrations `001–009`** (`packages/db/migrations/`), with Node/Hono backends (`apps/server`) frozen/retired post-pilot.
+- Pilot 1 & Native Rust Authority: Pilot 1 = **Northern Fixins Food Truck** (`R02b`/Issue #18) running single-station (`127.0.0.1:3000`) whole-check cash + Z-report on the existing `"CulinaryOS"` React UI + Rust `packages/native/src/standalone.rs`. AI features are DEFERRED (no AI work until the pilot passes human visual acceptance); SaaS/cloud is SECONDARY to the local Rust application. Post-pilot multi-terminal LAN & Cloud authority is **Rust `packages/native/src/site.rs` + PostgreSQL migrations `001–009`** (`packages/db/migrations/`), with Node/Hono backends (`apps/server`) frozen/retired post-pilot.
 - Desktop Launcher Architecture: `apps/desktop/src-tauri` is an Axum HTTP wrapper serving built React SPAs and launching `msedge --app` (`apps/desktop/src-tauri/src/main.rs`), NOT a Tauri WebView binary.
 - Design Tracks: Pilot 1 (`R02b`) stays on the existing `"CulinaryOS"` React UI (`ui-design-system` scope). **Track B Amber OS Design Package** (`docs/design/amber-os/`) is the read-only design feeder for deferred `R03` (native Rust GUI) and `R05b–g`.
 - DB: Legacy Supabase Postgres migrations V1–V17 and native PostgreSQL migrations `001–009`.
@@ -162,7 +162,7 @@ lands well under Toast's $799–999 per terminal, which is your undercut story.
 ---
 
 ## PART 4 — DECISIONS LOG & ROADMAP GATES
-1. **Alley Katz Posture:** Pilot deployment. Close engineering monitoring, rapid rollback readiness, priority focus on stability before commercial SLA scaling.
+1. **Northern Fixins Posture:** Pilot deployment at Northern Fixins Food Truck (Bangor, Maine). Close engineering monitoring, rapid rollback readiness, priority focus on stability before commercial SLA scaling. Every pilot feature passes HUMAN VISUAL ACCEPTANCE (operator sees it work in the running app) before it counts as done — see `docs/NORTHERN_FIXINS_PILOT_GATE.md`.
 2. **Tip Engine v1:** Hours-weighted pool with hardcoded FLSA manager exclusion + daily cash-out drawer flow.
 3. **Stripe Model:** Bring-your-own-account (Stripe Connect Standard) + platform application fee. Outsources KYC/disputes to qualify for SAQ-A.
 4. **Multi-Unit Enterprise:** `organizations` parent entity owning `restaurants.organization_id` unit tenants. Strict per-unit RLS boundaries with controlled commissary transfer orders (`V17`).

@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type SetStateAction } from 'react';
 import { useOrderStore } from '../lib/useOrderStore';
+import { activeFloorOrders } from '../lib/orderStatus';
 import {
   useCreateOrder,
   useMergeTables,
@@ -7,8 +8,10 @@ import {
   useTransferTable,
   useActiveAssistance,
   useDismissAssistance,
+  useVenueSetup,
 } from '../lib/queries';
 import { usePOSStore } from '../lib/store';
+import { buildDefaultFloorTables } from '../lib/floorLayout';
 import { acquireTableSeatLock } from '@culinaryos/shared';
 import {
   Button,
@@ -53,6 +56,8 @@ import { FloorMap2D } from '../components/FloorMap2D';
 
 export type TableStatus = 'available' | 'occupied' | 'reserved' | 'dirty' | 'paying';
 export type SectionId = 'all' | 'main' | 'patio' | 'bar' | 'vip' | 'rooftop';
+
+export { TERMINAL_ORDER_STATUSES } from '../lib/orderStatus';
 
 export interface FloorTable {
   id: string;
@@ -138,6 +143,7 @@ const STATUS_THEME: Record<TableStatus, { bg: string; border: string; text: stri
 
 export function TablesView() {
   const { orders, loading, error } = useOrderStore();
+  const activeOrders = useMemo(() => activeFloorOrders(orders), [orders]);
   const { mutate: createOrder } = useCreateOrder();
   const { mutate: mergeTables, isPending: isMerging } = useMergeTables();
   const { mutate: splitOrder, isPending: isSplitting } = useSplitOrder();
@@ -189,10 +195,20 @@ export function TablesView() {
   const [statusFilter, setStatusFilter] = useState<TableStatus | 'all'>('all');
 
   // Persistent Custom Tables List
-  const [floorTables, setFloorTables] = useState<FloorTable[]>(() => {
+  const { data: setup } = useVenueSetup();
+  const configuredCount = setup?.tablesCount;
+  const defaultTables = useMemo<FloorTable[]>(() => {
+    if (configuredCount == null || configuredCount === DEFAULT_FLOOR_TABLES.length) return DEFAULT_FLOOR_TABLES;
+    return buildDefaultFloorTables(configuredCount);
+  }, [configuredCount]);
+  const [customTables, setCustomTables] = useState<FloorTable[] | null>(() => {
     const saved = localStorage.getItem('culinaryos_pos_tables');
-    return saved ? JSON.parse(saved) : DEFAULT_FLOOR_TABLES;
+    return saved && saved !== JSON.stringify(DEFAULT_FLOOR_TABLES) ? JSON.parse(saved) : null;
   });
+  const floorTables = customTables ?? defaultTables;
+  const setFloorTables = (update: SetStateAction<FloorTable[]>) => {
+    setCustomTables(previous => typeof update === 'function' ? update(previous ?? defaultTables) : update);
+  };
 
   // Persistent Custom 3D Table Coordinates & Rotations
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; z: number; rotation?: number }>>(() => {
@@ -249,8 +265,8 @@ export function TablesView() {
 
   // Persistence Effects
   useEffect(() => {
-    localStorage.setItem('culinaryos_pos_tables', JSON.stringify(floorTables));
-  }, [floorTables]);
+    if (customTables) localStorage.setItem('culinaryos_pos_tables', JSON.stringify(customTables));
+  }, [customTables]);
 
   useEffect(() => {
     localStorage.setItem('culinaryos_3d_table_positions', JSON.stringify(customPositions));
@@ -404,7 +420,7 @@ export function TablesView() {
 
   const confirmResetLayout = () => {
     setShowResetConfirm(false);
-      setFloorTables(DEFAULT_FLOOR_TABLES);
+      setCustomTables(null);
       setCustomPositions({});
       setFloorTheme('hardwood');
       setFloorDimensions({ width: 50, depth: 40 });
@@ -538,7 +554,7 @@ export function TablesView() {
   // Filtered table list for 2D Grid
   const filteredTables = floorTables.filter((t) => {
     if (activeSection !== 'all' && t.sectionId !== activeSection) return false;
-    const activeOrder = orders.find(
+    const activeOrder = activeOrders.find(
       (o: any) => String(o.table_number) === String(t.number) || String(o.table_number) === String(t.label)
     );
     const effStatus = getEffectiveStatus(t, activeOrder);
@@ -549,7 +565,7 @@ export function TablesView() {
   // Convert tables to 3D Data format for Three.js
   const tables3DData: FloorTable3DData[] = useMemo(() => {
     return floorTables.map((t) => {
-      const activeOrder = orders.find(
+      const activeOrder = activeOrders.find(
         (o: any) => String(o.table_number) === String(t.number) || String(o.table_number) === String(t.label)
       );
       const effStatus = getEffectiveStatus(t, activeOrder);
@@ -570,11 +586,11 @@ export function TablesView() {
         rotation: custom?.rotation ?? 0,
       };
     });
-  }, [floorTables, orders, statusOverrides, customPositions]);
+  }, [floorTables, activeOrders, statusOverrides, customPositions]);
 
   // Calculate Floor Statistics
   const tableStats = floorTables.map((t) => {
-    const activeOrder = orders.find(
+    const activeOrder = activeOrders.find(
       (o: any) => String(o.table_number) === String(t.number) || String(o.table_number) === String(t.label)
     );
     return { table: t, status: getEffectiveStatus(t, activeOrder), order: activeOrder };
@@ -585,22 +601,22 @@ export function TablesView() {
   const availableCount = tableStats.filter((x) => x.status === 'available').length;
   const reservedCount = tableStats.filter((x) => x.status === 'reserved').length;
   const dirtyCount = tableStats.filter((x) => x.status === 'dirty').length;
-  const totalActiveRevenue = orders.reduce((sum: number, o: any) => sum + (o.total ?? 0), 0);
+  const totalActiveRevenue = activeOrders.reduce((sum: number, o: any) => sum + (o.total ?? 0), 0);
 
   // Server Load Balancing: count open tables and covers per server
   const serverLoadMap = useMemo(() => {
     const map: Record<string, { tables: number; covers: number }> = {};
-    orders.forEach((o: any) => {
+    activeOrders.forEach((o: any) => {
       const sName = o.server_name || 'Staff';
       if (!map[sName]) map[sName] = { tables: 0, covers: 0 };
       map[sName].tables += 1;
       map[sName].covers += o.cover_count || 1;
     });
     return map;
-  }, [orders]);
+  }, [activeOrders]);
 
   const selectedTableActiveOrder = selectedTable
-    ? orders.find(
+    ? activeOrders.find(
         (o: any) => String(o.table_number) === String(selectedTable.number) || String(o.table_number) === String(selectedTable.label)
       )
     : null;
@@ -894,7 +910,7 @@ export function TablesView() {
         <div className="animate-fadeIn space-y-2">
           <FloorMap2D
             tables={floorTables}
-            orders={orders}
+            orders={activeOrders}
             editMode={editMode}
             selectedTableId={editingTable?.id || selectedTable?.id}
             activeSection={activeSection}
@@ -967,7 +983,7 @@ export function TablesView() {
             onSelectTable={(table3D) => {
               const matched = floorTables.find((t) => t.id === table3D.id);
               if (matched) {
-                const activeOrder = orders.find(
+                const activeOrder = activeOrders.find(
                   (o: any) => String(o.table_number) === String(matched.number) || String(o.table_number) === String(matched.label)
                 );
                 handleTableClick(matched, activeOrder);
@@ -1005,7 +1021,7 @@ export function TablesView() {
         <div className="bg-secondary/40 border-2 border-dashed border-border rounded-3xl p-6 shadow-inner relative min-h-[420px]">
           <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {filteredTables.map((table) => {
-              const activeOrder = orders.find(
+              const activeOrder = activeOrders.find(
                 (o: any) => String(o.table_number) === String(table.number) || String(o.table_number) === String(table.label)
               );
               const effStatus = getEffectiveStatus(table, activeOrder);

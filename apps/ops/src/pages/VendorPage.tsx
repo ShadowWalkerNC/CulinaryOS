@@ -98,7 +98,6 @@ export default function VendorPage() {
         quantity: parseFloat(r.quantity),
         unit: r.unit,
         unit_cost: r.unit_cost ? parseFloat(r.unit_cost) : null,
-        received_qty: null,
       }));
     createPO.mutate({ po: { vendor_id: poVendor, order_date: poDate }, lines: parsedLines });
     setPOVendor('');

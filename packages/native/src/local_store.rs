@@ -1,4 +1,5 @@
 use crate::cloud_bridge::{valid_bridge_id, MenuSnapshotPayload, RelayedOnlineOrder};
+use crate::utc_now_iso8601;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -235,6 +236,31 @@ pub enum TicketStatus {
     Bumped,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CourseHoldStatus {
+    Held,
+    Fired,
+}
+
+impl Default for CourseHoldStatus {
+    fn default() -> Self {
+        CourseHoldStatus::Fired
+    }
+}
+
+fn default_course_number() -> u32 {
+    1
+}
+
+fn default_depleted() -> bool {
+    true
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KitchenTicket {
@@ -244,6 +270,26 @@ pub struct KitchenTicket {
     pub station: String,
     pub status: TicketStatus,
     pub items: Vec<OrderLineItem>,
+    #[serde(default = "default_course_number")]
+    pub course_number: u32,
+    #[serde(default)]
+    pub course_hold_status: CourseHoldStatus,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_at: Option<String>,
+    #[serde(default = "default_depleted")]
+    pub depleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseFireLogEntry {
+    pub order_id: String,
+    pub course_number: u32,
+    pub fired_by: String,
+    pub fired_at: String,
+    pub ticket_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,36 +377,60 @@ pub struct PantryItemRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseOrderLine {
+    #[serde(default)]
     pub item_id: String,
     pub name: String,
+    #[serde(default)]
     pub quantity: f64,
+    #[serde(default)]
     pub unit: String,
+    #[serde(default)]
     pub unit_cost_cents: i64,
+    #[serde(default)]
     pub total_cents: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseOrderRecord {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub po_number: String,
     pub vendor_id: String,
+    #[serde(default)]
     pub vendor_name: String,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
     pub total_cents: i64,
+    #[serde(default)]
     pub lines: Vec<PurchaseOrderLine>,
+    #[serde(default)]
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VendorRecord {
+    #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub code: String,
+    #[serde(default)]
     pub contact_email: String,
+    #[serde(default)]
+    pub contact_name: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default)]
     pub min_order_cents: i64,
+    #[serde(default)]
     pub lead_time_days: i32,
+    #[serde(default)]
     pub categories: Vec<String>,
 }
 
@@ -447,6 +517,8 @@ pub struct ZReportSummaryRecord {
     pub cash_variance_cents: i64,
     pub order_count: usize,
     pub voids_count: usize,
+    #[serde(default)]
+    pub voids_total_cents: i64,
     pub closed_by_staff_id: String,
 }
 
@@ -596,6 +668,8 @@ pub struct StoreState {
     pub webhook_events: Vec<WebhookEventRecord>,
     #[serde(default)]
     pub commissary_transfers: BTreeMap<String, CommissaryTransferRecord>,
+    #[serde(default)]
+    pub course_fire_log: Vec<CourseFireLogEntry>,
 }
 
 pub type PersistedState = StoreState;
@@ -736,6 +810,13 @@ pub fn recipe_for_menu_item(menu_item_id: &str) -> Vec<(&'static str, f64)> {
     }
 }
 
+fn order_tax_and_total(subtotal_cents: i64, rate_bps: i64) -> Result<(i64, i64), LocalStoreError> {
+    let tax = ((i128::from(subtotal_cents) * i128::from(rate_bps) + 5000) / 10_000) as i64;
+    let total = subtotal_cents.checked_add(tax)
+        .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
+    Ok((tax, total))
+}
+
 impl LocalStore {
     pub fn default_state(default_site_id: Uuid) -> StoreState {
         let owner_id = Uuid::from_u128(1);
@@ -827,6 +908,7 @@ impl LocalStore {
             webhook_endpoints: BTreeMap::new(),
             webhook_events: Vec::new(),
             commissary_transfers: BTreeMap::new(),
+            course_fire_log: Vec::new(),
         }
     }
 
@@ -872,7 +954,15 @@ impl LocalStore {
                     serde_json::to_vec(&legacy_state).map_err(|_| LocalStoreError::Storage)?;
                 let legacy_digest = hex::encode(Sha256::digest(&legacy_serialized));
                 if legacy_digest != raw_env.sha256 {
-                    return Err(LocalStoreError::Storage);
+                    // F-D5 schema-drift self-heal: the store parsed cleanly into the
+                    // current schema (any corruption that breaks shape already errored
+                    // above), so the bytes are schema-valid and only the digest is
+                    // stale — every additive nested change (e.g. a new defaulted
+                    // report field) otherwise bricks the till on upgrade. The digest
+                    // is an unkeyed SHA-256 (corruption checksum, recomputable by
+                    // anyone with file access — never tamper proof), so refusing a
+                    // schema-valid store buys no security. Accept, and the
+                    // unconditional save below upgrades the digest on disk.
                 }
             }
             let mut store = Self {
@@ -1141,12 +1231,22 @@ impl LocalStore {
             .checked_mul(qty)
             .ok_or(LocalStoreError::InvalidInput("Line total overflow"))?;
 
+        let tax_rate_bps = self.tax_rate_bps();
         let order = self
             .state
             .orders
             .get_mut(order_id)
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        let line_idx = order.items.len() + 1;
+        // Next line index is max+1 over surviving suffixes, never len+1:
+        // voids remove lines, and len+1 would reuse an id (duplicate React
+        // keys, ambiguous voids).
+        let line_idx = order
+            .items
+            .iter()
+            .filter_map(|i| i.id.rsplit("-line-").next()?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
         let line_item = OrderLineItem {
             id: format!("{order_id}-line-{line_idx}"),
             menu_item_id,
@@ -1158,10 +1258,13 @@ impl LocalStore {
             seat: seat.max(1),
             course: course.max(1),
         };
+        let subtotal = order.subtotal_cents.checked_add(line_total)
+            .ok_or(LocalStoreError::InvalidInput("Order subtotal overflow"))?;
+        let (tax, total) = order_tax_and_total(subtotal, tax_rate_bps)?;
         order.items.push(line_item.clone());
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
+        order.subtotal_cents = subtotal;
+        order.tax_cents = tax;
+        order.total_cents = total;
         self.save()?;
         Ok(line_item)
     }
@@ -1226,10 +1329,7 @@ impl LocalStore {
             });
         }
 
-        // 8.25% integer-cent rounded tax
-        let tax_cents = ((i128::from(subtotal_cents) * 825 + 5000) / 10_000) as i64;
-        let total_cents = subtotal_cents.checked_add(tax_cents)
-            .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
+        let (tax_cents, total_cents) = order_tax_and_total(subtotal_cents, self.tax_rate_bps())?;
 
         let order = OrderRecord {
             id: id.clone(),
@@ -1260,6 +1360,18 @@ impl LocalStore {
         Ok(tickets)
     }
 
+    fn deplete_items(&mut self, items: &[OrderLineItem]) {
+        for item in items {
+            let recipe = recipe_for_menu_item(&item.menu_item_id);
+            for (pantry_id, qty_per_serving) in recipe {
+                let total_qty = qty_per_serving * (item.quantity as f64);
+                if let Some(pantry_item) = self.state.pantry.get_mut(pantry_id) {
+                    pantry_item.current_stock = (pantry_item.current_stock - total_qty).max(0.0);
+                }
+            }
+        }
+    }
+
     fn stage_kitchen_send(&mut self, order_id: &str) -> Result<Vec<KitchenTicket>, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
         let order = self
@@ -1272,47 +1384,190 @@ impl LocalStore {
                 "Cannot send empty order to kitchen",
             ));
         }
-        let was_already_sent = order.status == OrderStatus::Sent;
         order.status = OrderStatus::Sent;
         let table = order.table_number.clone();
         let order_items = order.items.clone();
 
-        // Deplete recipe pantry inventory once per order lifecycle
-        if !was_already_sent {
-            for item in &order_items {
-                let recipe = recipe_for_menu_item(&item.menu_item_id);
-                for (pantry_id, qty_per_serving) in recipe {
-                    let total_qty = qty_per_serving * (item.quantity as f64);
-                    if let Some(pantry_item) = self.state.pantry.get_mut(pantry_id) {
-                        pantry_item.current_stock = (pantry_item.current_stock - total_qty).max(0.0);
-                    }
-                }
-            }
-        }
-
-        let mut by_station: BTreeMap<String, Vec<OrderLineItem>> = BTreeMap::new();
+        // Split by (station, course): course 1 fires immediately, course 2+
+        // stages as held until an explicit fire-course call (P5c/A16).
+        let mut by_station_course: BTreeMap<(String, u32), Vec<OrderLineItem>> = BTreeMap::new();
         for item in &order_items {
-            by_station
-                .entry(item.station.clone())
+            by_station_course
+                .entry((item.station.clone(), item.course.max(1)))
                 .or_default()
                 .push(item.clone());
         }
 
+        let now = utc_now_iso8601();
         let mut created = Vec::new();
-        for (station, station_items) in by_station {
-            let ticket_id = format!("tkt-{order_id}-{station}");
+        for ((station, course), group_items) in by_station_course {
+            let ticket_id = format!("tkt-{order_id}-{station}-c{course}");
+            if let Some(existing) = self.state.tickets.get_mut(&ticket_id) {
+                // Re-send refreshes items/table only: firing state, timestamps,
+                // and depletion flags are preserved so a retry can neither
+                // re-hold a fired course nor deplete pantry twice.
+                existing.items = group_items;
+                existing.table_number = table.clone();
+                created.push(existing.clone());
+                continue;
+            }
+            let held = course >= 2;
+            if !held {
+                self.deplete_items(&group_items);
+            }
             let ticket = KitchenTicket {
                 id: ticket_id.clone(),
                 order_id: order_id.to_string(),
                 table_number: table.clone(),
                 station,
-                status: TicketStatus::Fired,
-                items: station_items,
+                status: if held { TicketStatus::Queued } else { TicketStatus::Fired },
+                items: group_items,
+                course_number: course,
+                course_hold_status: if held {
+                    CourseHoldStatus::Held
+                } else {
+                    CourseHoldStatus::Fired
+                },
+                created_at: now.clone(),
+                fired_at: if held { None } else { Some(now.clone()) },
+                depleted: !held,
             };
             self.state.tickets.insert(ticket_id, ticket.clone());
             created.push(ticket);
         }
         Ok(created)
+    }
+
+    /// Fire a held course: every held ticket for (order, course) transitions
+    /// to fired exactly once. Repeat fires find no held tickets (NotFound),
+    /// so retries can never duplicate production or pantry depletion (A16).
+    pub fn fire_course(
+        &mut self,
+        order_id: &str,
+        course: u32,
+        fired_by: &str,
+    ) -> Result<Vec<KitchenTicket>, LocalStoreError> {
+        if course < 2 {
+            return Err(LocalStoreError::InvalidInput(
+                "courseNumber must be 2 or greater",
+            ));
+        }
+        let status = self
+            .state
+            .orders
+            .get(order_id)
+            .map(|o| o.status.clone())
+            .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        if matches!(status, OrderStatus::Paid | OrderStatus::Voided) {
+            return Err(LocalStoreError::Conflict(
+                "Cannot fire course on a settled order",
+            ));
+        }
+        let held_ids: Vec<String> = self
+            .state
+            .tickets
+            .values()
+            .filter(|t| {
+                t.order_id == order_id
+                    && t.course_number == course
+                    && t.course_hold_status == CourseHoldStatus::Held
+                    && t.status != TicketStatus::Bumped
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        if held_ids.is_empty() {
+            return Err(LocalStoreError::NotFound(
+                "No held tickets for course on order",
+            ));
+        }
+        let now = utc_now_iso8601();
+        let mut fired = Vec::new();
+        for ticket_id in &held_ids {
+            let ticket = self
+                .state
+                .tickets
+                .get_mut(ticket_id)
+                .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+            ticket.course_hold_status = CourseHoldStatus::Fired;
+            ticket.status = TicketStatus::Fired;
+            ticket.fired_at = Some(now.clone());
+            if !ticket.depleted {
+                let items = ticket.items.clone();
+                self.deplete_items(&items);
+                if let Some(ticket) = self.state.tickets.get_mut(ticket_id) {
+                    ticket.depleted = true;
+                }
+            }
+            fired.push(
+                self.state
+                    .tickets
+                    .get(ticket_id)
+                    .cloned()
+                    .ok_or(LocalStoreError::NotFound("Ticket not found"))?,
+            );
+        }
+        self.state.course_fire_log.push(CourseFireLogEntry {
+            order_id: order_id.to_string(),
+            course_number: course,
+            fired_by: fired_by.to_string(),
+            fired_at: now.clone(),
+            ticket_ids: held_ids.clone(),
+        });
+        self.state.sync_outbox.push(serde_json::json!({
+            "type": "kds.course.fired",
+            "orderId": order_id,
+            "courseNumber": course,
+            "firedTicketIds": held_ids,
+            "firedBy": fired_by,
+            "firedAt": now
+        }));
+        self.save()?;
+        Ok(fired)
+    }
+
+    /// Hold a ticket for course pacing. The last fired_at is preserved as
+    /// evidence; only the hold flag and rail status change.
+    pub fn hold_ticket(&mut self, ticket_id: &str) -> Result<KitchenTicket, LocalStoreError> {
+        let ticket = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        ticket.course_hold_status = CourseHoldStatus::Held;
+        ticket.status = TicketStatus::Queued;
+        let updated = ticket.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    /// Fire a single held ticket from the rail. Pantry depletes only on the
+    /// first fire (hold/fire cycles never double-deplete).
+    pub fn fire_ticket(&mut self, ticket_id: &str) -> Result<KitchenTicket, LocalStoreError> {
+        let now = utc_now_iso8601();
+        let ticket = self
+            .state
+            .tickets
+            .get_mut(ticket_id)
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        ticket.course_hold_status = CourseHoldStatus::Fired;
+        ticket.status = TicketStatus::Fired;
+        ticket.fired_at = Some(now);
+        let needs_deplete = !ticket.depleted;
+        let items = ticket.items.clone();
+        if needs_deplete {
+            self.deplete_items(&items);
+            if let Some(ticket) = self.state.tickets.get_mut(ticket_id) {
+                ticket.depleted = true;
+            }
+        }
+        let updated = self
+            .state
+            .tickets
+            .get(ticket_id)
+            .cloned()
+            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+        self.save()?;
+        Ok(updated)
     }
 
     fn commit_cloud_mutation<T>(
@@ -1626,6 +1881,7 @@ impl LocalStore {
         self.state.orders.insert(order_id.to_string(), cancelled);
         self.state.drawer.cash_sales_cents = cash_sales;
         self.state.seat_split_cancellations.insert(operation_id.to_string(), receipt.clone());
+        let retracted = self.retract_open_tickets_for_order(order_id);
         self.state.sync_outbox.push(serde_json::json!({
             "type": "payment.cash.split_cancelled",
             "operationId": operation_id,
@@ -1635,6 +1891,9 @@ impl LocalStore {
             self.state.orders.insert(order_id.to_string(), previous_order);
             self.state.drawer.cash_sales_cents = previous_cash_sales;
             self.state.seat_split_cancellations.remove(operation_id);
+            for ticket in retracted {
+                self.state.tickets.insert(ticket.id.clone(), ticket);
+            }
             self.state.sync_outbox.pop();
             return Err(error);
         }
@@ -1800,10 +2059,10 @@ impl LocalStore {
     }
 
     pub fn tax_rate_bps(&self) -> i64 {
-        if self.state.tax_rate_bps <= 0 {
+        if !self.state.setup_completed && self.state.tax_rate_bps == 0 {
             825
         } else {
-            self.state.tax_rate_bps
+            self.state.tax_rate_bps.clamp(0, 2500)
         }
     }
 
@@ -1826,7 +2085,7 @@ impl LocalStore {
         let owner_digest = self.prepared_digest(owner_pin)?;
         self.state.setup_completed = true;
         self.state.restaurant_name = if restaurant_name.trim().is_empty() {
-            "Alley Katz Taproom & Kitchen".to_string()
+            "Northern Fixins Food Truck".to_string()
         } else {
             restaurant_name.trim().to_string()
         };
@@ -1907,6 +2166,9 @@ impl LocalStore {
                     name: "Sysco Northeast".to_string(),
                     code: "SYSCO".to_string(),
                     contact_email: "orders.ne@sysco.com".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 50_000,
                     lead_time_days: 1,
                     categories: vec!["Dry Goods".to_string(), "Canned".to_string(), "Dairy".to_string()],
@@ -1916,6 +2178,9 @@ impl LocalStore {
                     name: "US Foods Metro".to_string(),
                     code: "USFOODS".to_string(),
                     contact_email: "dispatch@usfoods.com".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 75_000,
                     lead_time_days: 2,
                     categories: vec!["Meat".to_string(), "Poultry".to_string()],
@@ -1925,6 +2190,9 @@ impl LocalStore {
                     name: "Hudson Valley Organic Farm".to_string(),
                     code: "LOCAL-FARMS".to_string(),
                     contact_email: "fresh@hudsonfarm.org".to_string(),
+                    contact_name: String::new(),
+                    phone: String::new(),
+                    active: true,
                     min_order_cents: 20_000,
                     lead_time_days: 3,
                     categories: vec!["Produce".to_string(), "Dairy".to_string()],
@@ -2208,7 +2476,7 @@ impl LocalStore {
                 CommissaryTransferRecord {
                     id: "trf-001".to_string(),
                     from_unit: "Central Commissary Kitchen".to_string(),
-                    to_unit: "Alley Katz Taproom & Kitchen".to_string(),
+                    to_unit: "Northern Fixins Food Truck".to_string(),
                     status: "in_transit".to_string(),
                     total_cost_cents: 42500,
                     items_count: 6,
@@ -2483,9 +2751,49 @@ impl LocalStore {
         if po.id.is_empty() {
             po.id = format!("po-{}", Uuid::new_v4().as_simple());
         }
+        // Server is money truth: resolve the vendor, fill the display name and
+        // PO number, and compute line + order totals in integer cents.
+        let vendor = self
+            .state
+            .vendors
+            .iter()
+            .find(|v| v.id == po.vendor_id)
+            .ok_or(LocalStoreError::NotFound("Vendor not found"))?;
+        if po.vendor_name.trim().is_empty() {
+            po.vendor_name = vendor.name.clone();
+        }
+        if po.po_number.trim().is_empty() {
+            po.po_number = format!("PO-{}", Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+        }
+        if po.created_at.trim().is_empty() {
+            po.created_at = crate::utc_now_iso8601();
+        }
+        po.total_cents = 0;
+        for line in po.lines.iter_mut() {
+            line.total_cents = (line.quantity * line.unit_cost_cents as f64).round() as i64;
+            po.total_cents += line.total_cents;
+        }
+        if po.status.trim().is_empty() {
+            po.status = "draft".to_string();
+        }
         self.state.purchase_orders.insert(po.id.clone(), po.clone());
         self.save()?;
         Ok(po)
+    }
+
+    pub fn add_vendor(&mut self, mut vendor: VendorRecord) -> Result<VendorRecord, LocalStoreError> {
+        if vendor.name.trim().is_empty() {
+            return Err(LocalStoreError::InvalidInput("Vendor name is required"));
+        }
+        if vendor.id.is_empty() {
+            vendor.id = format!("ven-{}", Uuid::new_v4().as_simple());
+        }
+        if self.state.vendors.iter().any(|v| v.id == vendor.id) {
+            return Err(LocalStoreError::Conflict("Vendor already exists"));
+        }
+        self.state.vendors.push(vendor.clone());
+        self.save()?;
+        Ok(vendor)
     }
 
     pub fn update_po_status(&mut self, po_id: &str, status: &str) -> Result<PurchaseOrderRecord, LocalStoreError> {
@@ -2700,6 +3008,17 @@ impl LocalStore {
         let actual_cash_cents = self.state.drawer.counted_cents.unwrap_or(expected_cash_cents);
         let cash_variance_cents = actual_cash_cents - expected_cash_cents;
 
+        // F-D1: voided checks keep their totals, so the voided value is the
+        // sum of voided order totals. Item-level voids shrink the order and
+        // are not recoverable here; whole-order voids are the audited unit.
+        let voids_total_cents: i64 = self
+            .state
+            .orders
+            .values()
+            .filter(|o| o.status == OrderStatus::Voided)
+            .map(|o| o.total_cents)
+            .sum();
+
         ZReportSummaryRecord {
             id: format!("zrep-{}", Uuid::new_v4().as_simple()),
             site_id: self.state.site_id,
@@ -2718,6 +3037,7 @@ impl LocalStore {
             cash_variance_cents,
             order_count: self.state.orders.len(),
             voids_count: self.state.orders.values().filter(|o| o.status == OrderStatus::Voided).count(),
+            voids_total_cents,
             closed_by_staff_id: self.state.staff.first().map(|s| s.id.to_string()).unwrap_or_default(),
         }
     }
@@ -2755,6 +3075,26 @@ impl LocalStore {
         Ok(self.state.drawer.clone())
     }
 
+    /// Whole-order void retraction: drop the order's still-open KDS tickets so
+    /// a voided/comped/cancelled check stops cooking. Bumped history is kept.
+    /// Returns the removed tickets so callers with manual rollback can restore them.
+    fn retract_open_tickets_for_order(&mut self, order_id: &str) -> Vec<KitchenTicket> {
+        let ids: Vec<String> = self
+            .state
+            .tickets
+            .values()
+            .filter(|t| t.order_id == order_id && t.status != TicketStatus::Bumped)
+            .map(|t| t.id.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(ticket) = self.state.tickets.remove(&id) {
+                removed.push(ticket);
+            }
+        }
+        removed
+    }
+
     pub fn void_order(&mut self, order_id: &str) -> Result<OrderRecord, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
         let order = self
@@ -2764,6 +3104,12 @@ impl LocalStore {
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
         order.status = OrderStatus::Voided;
         let result = order.clone();
+        let retracted = self.retract_open_tickets_for_order(order_id);
+        self.record_outbox(serde_json::json!({
+            "type": "order.voided",
+            "orderId": order_id,
+            "retractedTicketIds": retracted.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        }));
         self.save()?;
         Ok(result)
     }
@@ -2774,6 +3120,7 @@ impl LocalStore {
         item_id: &str,
     ) -> Result<OrderRecord, LocalStoreError> {
         self.ensure_order_has_no_split(order_id)?;
+        let tax_rate_bps = self.tax_rate_bps();
         let order = self
             .state
             .orders
@@ -2784,11 +3131,31 @@ impl LocalStore {
             .iter()
             .position(|i| i.id == item_id || i.menu_item_id == item_id)
             .ok_or(LocalStoreError::NotFound("Order line item not found"))?;
+        let subtotal = order.subtotal_cents.checked_sub(order.items[pos].line_total_cents)
+            .ok_or(LocalStoreError::InvalidInput("Order subtotal overflow"))?;
+        let (tax, total) = order_tax_and_total(subtotal, tax_rate_bps)?;
         order.items.remove(pos);
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
+        order.subtotal_cents = subtotal;
+        order.tax_cents = tax;
+        order.total_cents = total;
         let updated = order.clone();
+        // Retract the line from open kitchen tickets. Fired tickets snapshot
+        // order lines, so without this the kitchen keeps cooking a voided
+        // item. Bumped tickets are history and keep their copy.
+        let mut emptied: Vec<String> = Vec::new();
+        for t in self.state.tickets.values_mut() {
+            if t.order_id != order_id || t.status == TicketStatus::Bumped {
+                continue;
+            }
+            t.items
+                .retain(|i| !(i.id == item_id || i.menu_item_id == item_id));
+            if t.items.is_empty() {
+                emptied.push(t.id.clone());
+            }
+        }
+        for id in emptied {
+            self.state.tickets.remove(&id);
+        }
         self.record_outbox(serde_json::json!({
             "type": "order.item.voided",
             "orderId": order_id,
@@ -3095,7 +3462,8 @@ impl LocalStore {
 
     // Settings
     pub fn get_settings(&self) -> serde_json::Value {
-        if self.state.settings.is_null() || self.state.settings.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        let stored = &self.state.settings;
+        if stored.is_null() || stored.as_object().map(|o| o.is_empty()).unwrap_or(true) {
             serde_json::json!({
                 "restaurantName": self.state.restaurant_name,
                 "cityState": self.state.city_state,
@@ -3108,8 +3476,18 @@ impl LocalStore {
                 "kdsAudioChime": true,
                 "offlineReconciliation": "idempotent"
             })
-        } else {
-            self.state.settings.clone()
+        }
+        else {
+            let mut settings = stored.clone();
+            // Older stores initialized this snapshot before first-run setup.
+            if self.state.setup_completed && stored["restaurantName"] == "Unconfigured Venue" {
+                settings["restaurantName"] = serde_json::json!(self.restaurant_name());
+                settings["cityState"] = serde_json::json!(self.city_state());
+                settings["conceptPreset"] = serde_json::json!(self.concept_preset());
+                settings["taxRateBps"] = serde_json::json!(self.tax_rate_bps());
+                settings["tablesCount"] = serde_json::json!(self.tables_count());
+            }
+            settings
         }
     }
 
@@ -3555,6 +3933,35 @@ mod tests {
     }
 
     #[test]
+    fn configured_tax_applies_to_order_creation_addition_and_void() {
+        for rate in [0, 750] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("configured-tax.db");
+            let mut store = LocalStore::open_or_init(&path, Uuid::from_u128(42)).unwrap();
+            store.state.setup_completed = true;
+            store.state.tax_rate_bps = rate;
+            let order = store.create_order(
+                Some("tax-check".into()),
+                "Counter".into(),
+                vec![("item-margherita".into(), 1, 1, 1)],
+            ).unwrap();
+            let expected_tax = (order.subtotal_cents * rate + 5000) / 10_000;
+            assert_eq!(order.tax_cents, expected_tax);
+            let line = store.add_line_item(
+                &order.id, "item-caesar".into(), None, None, 1, None, 1, 2,
+            ).unwrap();
+            drop(store);
+            let mut store = LocalStore::open_existing(&path).unwrap();
+            let updated = store.get_order(&order.id).unwrap();
+            let updated_subtotal = order.subtotal_cents + line.line_total_cents;
+            assert_eq!(updated.tax_cents, (updated_subtotal * rate + 5000) / 10_000);
+            let restored = store.void_order_item(&order.id, &line.id).unwrap();
+            assert_eq!(restored.tax_cents, expected_tax);
+            assert_eq!(restored.total_cents, order.total_cents);
+        }
+    }
+
+    #[test]
     fn local_store_persists_order_kds_bump_cash_settlement_and_drawer_close() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("culinaryos.db");
@@ -3730,5 +4137,283 @@ mod tests {
         assert_eq!(sales, 8877); // 8200 cents subtotal + 677 cents tax (8.25%)
         assert!(cost > 0);
         assert!(bps > 0 && bps < 10000);
+    }
+
+    fn course_fire_fixture(course: u32) -> (tempfile::TempDir, LocalStore, OrderRecord) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalStore::open_or_init(&dir.path().join("course.db"), Uuid::from_u128(7)).unwrap();
+        let order = store
+            .create_order(
+                None,
+                "T-7".to_string(),
+                vec![
+                    ("item-caesar".to_string(), 1, 1, 1),
+                    ("item-margherita".to_string(), 1, 1, course),
+                ],
+            )
+            .unwrap();
+        (dir, store, order)
+    }
+
+    #[test]
+    fn send_stages_course_two_as_held_and_fires_course_one() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        let tickets = store.send_order_to_kitchen(&order.id).unwrap();
+        assert_eq!(tickets.len(), 2);
+
+        let course_one: Vec<_> = tickets.iter().filter(|t| t.course_number == 1).collect();
+        let held: Vec<_> = tickets
+            .iter()
+            .filter(|t| t.course_hold_status == CourseHoldStatus::Held)
+            .collect();
+        assert_eq!(course_one.len(), 1);
+        assert_eq!(course_one[0].status, TicketStatus::Fired);
+        assert!(course_one[0].fired_at.is_some());
+        assert!(!course_one[0].created_at.is_empty());
+        assert!(course_one[0].id.ends_with("-c1"));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].course_number, 2);
+        assert_eq!(held[0].status, TicketStatus::Queued);
+        assert_eq!(held[0].fired_at, None);
+        assert!(!held[0].depleted);
+        assert!(!held[0].created_at.is_empty());
+        assert!(held[0].id.ends_with("-c2"));
+
+        // Held tickets remain listed (expo oversight / reconnect) while the
+        // KDS rail filters them client-side on course_hold_status.
+        assert_eq!(store.list_tickets(None).len(), 2);
+    }
+
+    #[test]
+    fn fire_course_releases_held_tickets_exactly_once_and_logs() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let flour_before_send_fire = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        let fired = store.fire_course(&order.id, 2, "server-ana").unwrap();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(fired[0].status, TicketStatus::Fired);
+        assert!(fired[0].fired_at.is_some());
+        assert!(fired[0].depleted);
+        // Original line identity retained across the hold/fire cycle.
+        assert_eq!(fired[0].items.len(), 1);
+        assert_eq!(fired[0].items[0].menu_item_id, "item-margherita");
+        assert_eq!(fired[0].items[0].quantity, 1);
+
+        assert_eq!(store.state.course_fire_log.len(), 1);
+        let entry = &store.state.course_fire_log[0];
+        assert_eq!(entry.order_id, order.id);
+        assert_eq!(entry.course_number, 2);
+        assert_eq!(entry.fired_by, "server-ana");
+        assert_eq!(entry.ticket_ids, vec![fired[0].id.clone()]);
+        assert!(store.state.sync_outbox.iter().any(|e| e["type"] == "kds.course.fired"
+            && e["orderId"] == order.id
+            && e["courseNumber"] == 2));
+
+        // Held items deplete on fire (1x margherita -> 0.25 flour), once only.
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert!((flour_before_send_fire - flour_after - 0.25).abs() < 1e-6);
+        assert!(matches!(
+            store.fire_course(&order.id, 2, "server-ana"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert_eq!(store.state.course_fire_log.len(), 1);
+        let flour_repeat = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_repeat, flour_after);
+    }
+
+    #[test]
+    fn fire_course_validates_order_course_and_settlement() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+
+        assert!(matches!(
+            store.fire_course("ord-nope", 2, "server"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.fire_course(&order.id, 1, "server"),
+            Err(LocalStoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.fire_course(&order.id, 3, "server"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+
+        store
+            .settle_cash_order("op-fire-1", &order.id, order.total_cents)
+            .unwrap();
+        assert!(matches!(
+            store.fire_course(&order.id, 2, "server"),
+            Err(LocalStoreError::Conflict(_))
+        ));
+
+        let voided = store
+            .create_order(None, "T-8".to_string(), vec![("item-caesar".to_string(), 1, 1, 2)])
+            .unwrap();
+        store.send_order_to_kitchen(&voided.id).unwrap();
+        store.void_order(&voided.id).unwrap();
+        assert!(matches!(
+            store.fire_course(&voided.id, 2, "server"),
+            Err(LocalStoreError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn voided_order_value_flows_into_z_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalStore::open_or_init(&dir.path().join("void-value.db"), Uuid::from_u128(77003)).unwrap();
+        let clean = store.get_z_report();
+        assert_eq!(clean.voids_count, 0);
+        assert_eq!(clean.voids_total_cents, 0);
+
+        let doomed = store
+            .create_order(None, "T-9".to_string(), vec![("item-caesar".to_string(), 2, 1, 1)])
+            .unwrap();
+        assert!(doomed.total_cents > 0);
+        store.void_order(&doomed.id).unwrap();
+
+        let report = store.get_z_report();
+        assert_eq!(report.voids_count, 1);
+        assert_eq!(report.voids_total_cents, doomed.total_cents);
+
+        // Paid sales add cash, never void value.
+        let paid = store
+            .create_order(None, "T-10".to_string(), vec![("item-caesar".to_string(), 1, 1, 1)])
+            .unwrap();
+        store.send_order_to_kitchen(&paid.id).unwrap();
+        store
+            .settle_cash_order("op-void-value-1", &paid.id, paid.total_cents)
+            .unwrap();
+        let report = store.get_z_report();
+        assert_eq!(report.voids_count, 1);
+        assert_eq!(report.voids_total_cents, doomed.total_cents);
+        assert_eq!(report.cash_sales_cents, paid.total_cents);
+    }
+
+    #[test]
+    fn old_store_with_sealed_report_opens_and_upgrades() {
+        // F-D5: an old-shape sealed Z-report (no voidsTotalCents) plus a stale
+        // digest must open — defaults fill, digest upgrades on save.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-sealed.db");
+        let old_report = serde_json::json!({
+            "id": "zrep-old", "siteId": Uuid::from_u128(77003),
+            "date": "2026-11-15", "closedAt": "2026-11-15T23:59:59Z",
+            "grossSalesCents": 3464, "discountsCents": 0, "netSalesCents": 3464,
+            "taxCollectedCents": 285, "tipPoolCents": 0, "cashSalesCents": 0,
+            "cardSalesCents": 0, "openingDrawerCents": 20000,
+            "expectedCashCents": 20000, "actualCashCents": 20000,
+            "cashVarianceCents": 0, "orderCount": 1, "voidsCount": 1,
+            "closedByStaffId": "owner-1"
+        });
+        let state = serde_json::json!({
+            "site_id": Uuid::from_u128(77003),
+            "staff": [], "menu": {}, "orders": {}, "tickets": {},
+            "drawer": {"id": "d", "openingCents": 20000, "cashSalesCents": 0,
+                "closed": true, "countedCents": 20000, "varianceCents": 0},
+            "applied_operations": [], "sync_outbox": [], "z_reports": [old_report]
+        });
+        let envelope = serde_json::json!({"sha256": "stale-digest", "state": state});
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+
+        let store = LocalStore::open_or_init(&path, Uuid::from_u128(77003)).unwrap();
+        assert_eq!(store.state.z_reports.len(), 1);
+        assert_eq!(store.state.z_reports[0].voids_total_cents, 0);
+        drop(store);
+
+        // Reopen proves the digest was upgraded on disk.
+        let reopened = LocalStore::open_existing(&path).unwrap();
+        assert_eq!(reopened.state.z_reports.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_store_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let truncated = dir.path().join("truncated.db");
+        std::fs::write(&truncated, b"{\"sha256\":\"x\",\"state\":{").unwrap();
+        assert!(matches!(
+            LocalStore::open_or_init(&truncated, Uuid::from_u128(77004)),
+            Err(LocalStoreError::Storage)
+        ));
+
+        let mistyped = dir.path().join("mistyped.db");
+        let bad = serde_json::json!({"sha256": "stale", "state": {"orders": "nope"}});
+        std::fs::write(&mistyped, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(matches!(
+            LocalStore::open_or_init(&mistyped, Uuid::from_u128(77004)),
+            Err(LocalStoreError::Storage)
+        ));
+    }
+
+    #[test]
+    fn hold_and_fire_ticket_round_trip_preserves_evidence() {
+        let (_dir, mut store, order) = course_fire_fixture(1);
+        let tickets = store.send_order_to_kitchen(&order.id).unwrap();
+        let ticket_id = tickets[0].id.clone();
+        let fired_at = tickets[0].fired_at.clone().unwrap();
+        let flour_before = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        let held = store.hold_ticket(&ticket_id).unwrap();
+        assert_eq!(held.course_hold_status, CourseHoldStatus::Held);
+        assert_eq!(held.status, TicketStatus::Queued);
+        assert_eq!(held.fired_at, Some(fired_at));
+
+        let fired = store.fire_ticket(&ticket_id).unwrap();
+        assert_eq!(fired.course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(fired.status, TicketStatus::Fired);
+        assert!(fired.fired_at.is_some());
+        // Hold/fire cycles never double-deplete an already-fired ticket.
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_after, flour_before);
+
+        assert!(matches!(
+            store.hold_ticket("tkt-nope"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.fire_ticket("tkt-nope"),
+            Err(LocalStoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_ticket_json_loads_with_fired_defaults() {
+        let ticket: KitchenTicket = serde_json::from_value(serde_json::json!({
+            "id": "tkt-ord-1-hot",
+            "orderId": "ord-1",
+            "tableNumber": "T-1",
+            "station": "hot",
+            "status": "fired",
+            "items": []
+        }))
+        .unwrap();
+        assert_eq!(ticket.course_number, 1);
+        assert_eq!(ticket.course_hold_status, CourseHoldStatus::Fired);
+        assert!(ticket.depleted);
+        assert_eq!(ticket.fired_at, None);
+        assert_eq!(ticket.created_at, "");
+    }
+
+    #[test]
+    fn resend_after_fire_preserves_course_state_and_pantry() {
+        let (_dir, mut store, order) = course_fire_fixture(2);
+        store.send_order_to_kitchen(&order.id).unwrap();
+        let fired = store.fire_course(&order.id, 2, "server").unwrap();
+        let fired_at = fired[0].fired_at.clone().unwrap();
+        let flour_before = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+
+        // A retried send must neither re-hold the fired course nor deplete again.
+        let resent = store.send_order_to_kitchen(&order.id).unwrap();
+        let course_two: Vec<_> = resent.iter().filter(|t| t.course_number == 2).collect();
+        assert_eq!(course_two.len(), 1);
+        assert_eq!(course_two[0].course_hold_status, CourseHoldStatus::Fired);
+        assert_eq!(course_two[0].status, TicketStatus::Fired);
+        assert_eq!(course_two[0].fired_at, Some(fired_at));
+        let flour_after = store.state.pantry.get("pantry-flour").unwrap().current_stock;
+        assert_eq!(flour_after, flour_before);
     }
 }

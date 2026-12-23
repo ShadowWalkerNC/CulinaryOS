@@ -489,7 +489,7 @@ mod tests {
         addons.insert(SaasAddon::AiAutopilot);
         let payload = SaasEntitlementPayload {
             grant_id: "grant-001".to_string(),
-            customer_id: "cust-alley-katz".to_string(),
+            customer_id: "cust-northern-fixins".to_string(),
             site_id,
             plan_tier: "saas_pro".to_string(),
             addons,

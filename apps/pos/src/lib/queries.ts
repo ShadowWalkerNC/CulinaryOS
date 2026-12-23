@@ -1,6 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiHeaders, getApiBase, enqueueDurableDelta, getPosDeviceId, runCreateOrderCommand, runApplyDiscountCommand } from '@culinaryos/shared';
-import { supabase } from './supabase';
 import { usePOSStore } from './store';
 import { getMockOrders, saveMockOrders } from './mockDb';
 import { adaptNativeMenuItems } from './native-menu';
@@ -18,40 +17,18 @@ export function useMenu() {
   return useQuery({
     queryKey: ['menu', tenantId],
     queryFn: async () => {
-      if (!supabase) {
-        // Native mode: real menu items with real native IDs. Failures throw
-        // (surfaced by the query error state); no mock menu is substituted.
-        const API = getApiBase();
-        const res = await fetch(`${API}/v1/menu/items`, {
-          headers: apiHeaders(tenantId),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.error?.message ?? `Menu load failed (${res.status})`);
-        }
-        const json = await res.json();
-        return adaptNativeMenuItems(json?.data ?? []);
+      // Native only: the server owns the menu. Failures throw (surfaced by
+      // the query error state); no mock menu is substituted.
+      const API = getApiBase();
+      const res = await fetch(`${API}/v1/menu/items`, {
+        headers: apiHeaders(tenantId),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.error?.message ?? `Menu load failed (${res.status})`);
       }
-      const { data, error } = await supabase
-        .from('menus')
-        .select(`
-          id, name,
-          sections:menu_sections(
-            id, name, sort_order,
-            items:menu_items(
-              id, name, description, price, status, station, allergens, sort_order,
-              modifier_groups(id, name, required, min_selections, max_selections,
-                modifiers(id, name, price_adjustment, is_default)
-              )
-            )
-          )
-        `)
-        .eq('tenant_id', tenantId)
-        .eq('status', 'active')
-        .order('sort_order', { foreignTable: 'menu_sections' })
-        .single();
-      if (error) throw error;
-      return data;
+      const json = await res.json();
+      return adaptNativeMenuItems(json?.data ?? []);
     },
     staleTime: 60_000,
   });
@@ -184,12 +161,13 @@ export function useAddLineItem() {
             unitPrice: finalUnitPrice,
             quantity: item.quantity,
             station: item.station || 'hot',
+            seatNumber: item.seat_number ?? 1,
             courseNumber: item.course_number ?? 1,
             notes: item.notes || null,
             modifiers: item.selectedModifiers || [],
           }),
         });
-        if (!res.ok && !supabase) {
+        if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           throw new Error(body?.error?.message ?? `Add item failed (${res.status})`);
         }
@@ -269,14 +247,12 @@ export function useFireOrder() {
     mutationFn: async (orderId: string) => {
       const API = getApiBase();
 
-      // Always fire through the API so kitchen tickets are created via the event bus
-      // (or the shared mock kitchen store when Supabase is offline).
-      if (!supabase) {
-        // Native mode: the server owns the order. Send it directly with a
-        // client-generated idempotency key; no mock order is consulted or
-        // mutated and no synthetic body is sent.
-        const operationId = globalThis.crypto?.randomUUID?.()
-          ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      // Always fire through the API so kitchen tickets are created via the event
+      // bus. The server owns the order: send directly with a client-generated
+      // idempotency key; no mock order is consulted or mutated.
+      const operationId = globalThis.crypto?.randomUUID?.()
+        ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      {
         const res = await fetch(`${API}/v1/orders/${orderId}/send`, {
           method: 'PATCH',
           headers: apiHeaders(tenantId),
@@ -287,15 +263,6 @@ export function useFireOrder() {
           throw new Error(body?.error?.message ?? `Fire failed (${res.status})`);
         }
         return;
-      }
-
-      const res = await fetch(`${API}/v1/orders/${orderId}/send`, {
-        method: 'PATCH',
-        headers: apiHeaders(tenantId),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body?.error?.message ?? `Fire failed (${res.status})`);
       }
     },
     onSuccess: (_, id) => {
@@ -361,7 +328,7 @@ export function useVoidOrder() {
         }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok && navigator.onLine && supabase) throw new Error(body?.error?.message ?? 'Void failed');
+      if (!res.ok && navigator.onLine) throw new Error(body?.error?.message ?? 'Void failed');
       if (!res.ok) {
         const orders = getMockOrders();
         const order = orders.find(o => o.id === orderId);
@@ -432,7 +399,7 @@ export function useVoidLineItem() {
         }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok && navigator.onLine && supabase) throw new Error(body?.error?.message ?? 'Item void failed');
+      if (!res.ok && navigator.onLine) throw new Error(body?.error?.message ?? 'Item void failed');
       if (!res.ok) {
         const orders = getMockOrders();
         const order = orders.find(o => o.id === orderId);
@@ -515,7 +482,14 @@ export function useVerifyManagerPin() {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error?.message ?? 'PIN verification failed');
-      return body?.data ?? body;
+      // Native shape is { ok, isManager }; legacy Node shape is
+      // { authorized, managerName }. Normalize so both PIN gates work.
+      const data = body?.data ?? body;
+      return {
+        authorized: Boolean(data?.authorized ?? data?.isManager ?? data?.ok ?? true),
+        managerName: data?.managerName ?? data?.manager_name ?? null,
+        error: data?.error ?? null,
+      };
     },
   });
 }
@@ -631,6 +605,39 @@ export function useActiveAssistance() {
   });
 }
 
+export function useVenueSetup() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  return useQuery({
+    queryKey: ['venue', 'setup', tenantId],
+    queryFn: async () => {
+      const API = getApiBase();
+      try {
+        const res = await fetch(`${API}/v1/setup/status`, {
+          headers: apiHeaders(tenantId),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => ({}));
+        const setup = body?.data ?? body;
+        const name = setup?.restaurantName;
+        const count = setup?.tablesCount;
+        return {
+          restaurantName: typeof name === 'string' && name.trim() ? name.trim() : null,
+          tablesCount: setup?.setupCompleted === true && Number.isInteger(count) && count >= 0 && count <= 120
+            ? Number(count) : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 60_000,
+  });
+}
+
+export function useVenueBrand() {
+  const setup = useVenueSetup();
+  return { ...setup, data: setup.data?.restaurantName };
+}
+
 export function useDismissAssistance() {
   const qc = useQueryClient();
   const tenantId = usePOSStore((s) => s.tenantId);
@@ -702,5 +709,94 @@ export function useSeatSplitProgress(orderId: string | null, enabled: boolean) {
       }
     },
     retry: false,
+  });
+}
+
+export interface NativeZReport {
+  status: 'open' | 'closed';
+  zReportNumber: string;
+  cashReconciliation: {
+    openingFloatCents: number;
+    cashSalesCents: number;
+    expectedInDrawerCents: number;
+    actualCountedCents: number;
+    overShortCents: number;
+  };
+  voidsCount: number;
+  orderCount: number;
+  grossSalesCents: number;
+  closedBy?: { displayName: string };
+}
+
+export function useZReport() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  return useQuery<NativeZReport | null>({
+    queryKey: ['z-report', tenantId],
+    queryFn: async () => {
+      const API = getApiBase();
+      try {
+        const res = await fetch(`${API}/v1/reports/z-report`, {
+          headers: apiHeaders(tenantId),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => ({}));
+        return (body?.data ?? null) as NativeZReport | null;
+      } catch {
+        return null;
+      }
+    },
+    retry: false,
+  });
+}
+
+export interface DrawerCloseReceipt {
+  closed: boolean;
+  counted_cents?: number | null;
+  countedCents?: number | null;
+  variance_cents?: number | null;
+  varianceCents?: number | null;
+  expected_cash_cents?: number | null;
+  expectedCashCents?: number | null;
+}
+
+export function useCloseDrawer() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ countedCents, managerPin }: { countedCents: number; managerPin: string }) => {
+      const API = getApiBase();
+      const res = await fetch(`${API}/v1/drawers/close`, {
+        method: 'POST',
+        headers: apiHeaders(tenantId),
+        body: JSON.stringify({ countedCents, managerPin }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error?.message ?? `Drawer close failed (${res.status})`);
+      return (body?.data ?? body) as DrawerCloseReceipt;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['z-report'] });
+    },
+  });
+}
+
+export function useCloseZReport() {
+  const tenantId = usePOSStore((s) => s.tenantId);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ managerPin, countedCashCents }: { managerPin: string; countedCashCents: number }) => {
+      const API = getApiBase();
+      const res = await fetch(`${API}/v1/reports/z-report/close`, {
+        method: 'POST',
+        headers: apiHeaders(tenantId),
+        body: JSON.stringify({ managerPin, countedCashCents }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error?.message ?? `Z-report close failed (${res.status})`);
+      return (body?.data ?? body) as NativeZReport;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['z-report'] });
+    },
   });
 }

@@ -253,9 +253,6 @@ importers:
       '@culinaryos/ui':
         specifier: workspace:*
         version: link:../../packages/ui
-      '@supabase/supabase-js':
-        specifier: ^2.43.0
-        version: 2.110.0
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -497,9 +494,6 @@ importers:
       '@stripe/stripe-js':
         specifier: ^3.5.0
         version: 3.5.0
-      '@supabase/supabase-js':
-        specifier: ^2.43.0
-        version: 2.110.0
       '@tanstack/react-query':
         specifier: ^5.40.0
         version: 5.101.2(react@18.3.1)
@@ -818,9 +812,6 @@ importers:
       '@expo/vector-icons':
         specifier: ^14.0.0
         version: 14.1.0(expo-font@13.0.4(expo@52.0.49(@babel/core@7.29.7)(@babel/preset-env@7.29.7(@babel/core@7.29.7))(@expo/metro-runtime@4.0.1(react-native@0.76.0(@babel/core@7.29.7)(@babel/preset-env@7.29.7(@babel/core@7.29.7))(@types/react@18.3.31)(react@18.3.1)))(react-native@0.76.0(@babel/core@7.29.7)(@babel/preset-env@7.29.7(@babel/core@7.29.7))(@types/react@18.3.31)(react@18.3.1))(react@18.3.1))(react@18.3.1))(react-native@0.76.0(@babel/core@7.29.7)(@babel/preset-env@7.29.7(@babel/core@7.29.7))(@types/react@18.3.31)(react@18.3.1))(react@18.3.1)
-      '@supabase/supabase-js':
-        specifier: ^2.43.0
-        version: 2.110.0
       '@tanstack/react-query':
         specifier: ^5.40.0
         version: 5.101.2(react@18.3.1)

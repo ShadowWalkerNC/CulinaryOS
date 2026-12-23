@@ -243,12 +243,14 @@ posCommand
   .command('drawer-close <countedCents>')
   .description('Close a native drawer session with a counted total; reports expected/variance')
   .option('--drawer <name>', 'Drawer name', 'main')
+  .requiredOption('--pin <managerPin>', 'Manager or owner authorization PIN')
   .option('--tenant <id>', 'Tenant ID')
   .action(async (countedCents, opts) => {
     try {
       const res: any = await apiPost(`/v1/drawers/close`, {
         drawerName: opts.drawer,
         countedCents: integerArgument(countedCents),
+        managerPin: String(opts.pin),
       }, opts.tenant);
       const data = res?.data ?? {};
       console.log(chalk.green(`✔ Drawer ${opts.drawer} closed (expected ${data.expectedCents}c, variance ${data.varianceCents}c)`));
