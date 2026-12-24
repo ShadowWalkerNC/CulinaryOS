@@ -533,6 +533,17 @@ pub struct DisplayRecord {
     pub last_seen_at: String,
 }
 
+/// Durable enrolled display. Credentials are indexed by SHA-256, never serialized in responses.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDisplay {
+    pub id: String,
+    pub name: String,
+    pub screen_type: String,
+    pub station: String,
+    pub hardware_model: String,
+}
+
 pub type DisplayDeviceRecord = DisplayRecord;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -660,6 +671,8 @@ pub struct StoreState {
     pub z_reports: Vec<ZReportSummaryRecord>,
     #[serde(default)]
     pub displays: Vec<DisplayRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paired_displays: BTreeMap<String, PairedDisplay>,
     #[serde(default)]
     pub settings: serde_json::Value,
     #[serde(default)]
@@ -906,6 +919,7 @@ impl LocalStore {
             tabs: BTreeMap::new(),
             z_reports: Vec::new(),
             displays: Vec::new(),
+            paired_displays: BTreeMap::new(),
             settings: serde_json::Value::Null,
             reservations: BTreeMap::new(),
             webhook_endpoints: BTreeMap::new(),
@@ -3186,6 +3200,52 @@ impl LocalStore {
         }));
         self.save()?;
         Ok(updated)
+    }
+
+    // Durable display enrollment. The caller holds the single shared store lock.
+    pub fn paired_displays(&self) -> Vec<PairedDisplay> {
+        self.state.paired_displays.values().cloned().collect()
+    }
+
+    pub fn paired_display(&self, digest: &str) -> Option<PairedDisplay> {
+        self.state.paired_displays.get(digest).cloned()
+    }
+
+    pub fn enroll_display(&mut self, digest: String, display: PairedDisplay) -> Result<(), LocalStoreError> {
+        if self.state.paired_displays.len() >= 256 || self.state.paired_displays.contains_key(&digest) {
+            return Err(LocalStoreError::Conflict("Display enrollment limit or existing enrollment"));
+        }
+        self.state.paired_displays.insert(digest.clone(), display);
+        if let Err(err) = self.save() {
+            self.state.paired_displays.remove(&digest);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn rename_paired_display(&mut self, id: &str, name: String) -> Result<PairedDisplay, LocalStoreError> {
+        let key = self.state.paired_displays.iter().find(|(_, display)| display.id == id)
+            .map(|(key, _)| key.clone()).ok_or(LocalStoreError::NotFound("Enrolled display not found"))?;
+        let previous = self.state.paired_displays.get(&key).unwrap().clone();
+        let mut changed = previous.clone();
+        changed.name = name;
+        self.state.paired_displays.insert(key.clone(), changed.clone());
+        if let Err(err) = self.save() {
+            self.state.paired_displays.insert(key, previous);
+            return Err(err);
+        }
+        Ok(changed)
+    }
+
+    pub fn revoke_paired_display(&mut self, id: &str) -> Result<(), LocalStoreError> {
+        let key = self.state.paired_displays.iter().find(|(_, display)| display.id == id)
+            .map(|(key, _)| key.clone()).ok_or(LocalStoreError::NotFound("Enrolled display not found"))?;
+        let previous = self.state.paired_displays.remove(&key).unwrap();
+        if let Err(err) = self.save() {
+            self.state.paired_displays.insert(key, previous);
+            return Err(err);
+        }
+        Ok(())
     }
 
     // Displays
