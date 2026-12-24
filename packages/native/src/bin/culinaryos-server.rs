@@ -23,37 +23,41 @@ fn default_data_dir() -> PathBuf {
     env::temp_dir().join("CulinaryOS")
 }
 
-fn default_site_id() -> Uuid {
-    env::var("CULINARYOS_SITE_ID")
-        .ok()
-        .and_then(|v| v.parse::<Uuid>().ok())
-        .unwrap_or_else(|| Uuid::from_u128(1))
+fn explicit_env<T: std::str::FromStr>(name: &str, default: T, description: &str) -> Result<T, String> {
+    match env::var(name) {
+        Ok(value) => value.parse().map_err(|_| format!("Invalid {name}: {description}")),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(_) => Err(format!("Invalid {name}: {description}")),
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // ponytail: loopback by default; use HOST=0.0.0.0 explicitly for LAN behind auth/TLS.
+    // Retain loopback default; this review does not expose networking.
     let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port: u16 = env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(3000);
-    let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
-
+    let port = explicit_env("PORT", 3000u16, "provide a numeric port from 0 to 65535")?;
+    let site_id = explicit_env("CULINARYOS_SITE_ID", Uuid::from_u128(1), "provide a valid UUID")?;
+    if site_id.is_nil() {
+        return Err("Invalid CULINARYOS_SITE_ID: nil UUID is not a site identity".into());
+    }
+    let addr: SocketAddr = format!("{}:{}", host, port).parse()
+        .map_err(|_| "Invalid HOST: provide a valid numeric address")?;
+    // Bind before initializing the store, so a port conflict cannot create a database.
+    let listener = tokio::net::TcpListener::bind(addr).await
+        .map_err(|err| format!("Cannot start CulinaryOS at {addr}: {err}. Choose an available PORT or stop the other instance."))?;
+    let addr = listener.local_addr()?;
     let data_dir = default_data_dir();
-    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|err| format!("Cannot create data directory {}: {err}. Choose a writable directory.", data_dir.display()))?;
     let db_path = data_dir.join("culinaryos.sqlite");
-
-    let site_id = default_site_id();
     let signing_secret = env::var("CULINARYOS_SAAS_SIGNING_SECRET").unwrap_or_default();
-
     println!("Starting CulinaryOS Native Unified Server (Rust/Axum)...");
     println!("  Data directory: {}", data_dir.display());
     println!("  Site ID:        {}", site_id);
     println!("  Binding on:     http://{}", addr);
 
     let standalone = StandaloneService::open(&db_path, site_id, signing_secret)
-        .map_err(|e| format!("Failed to open local store: {:?}", e))?;
+        .map_err(|e| format!("Failed to open local store: {:?}. Check the data directory and whether another instance owns the store.", e))?;
 
     let api_router = standalone.router();
 
@@ -81,7 +85,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("CulinaryOS Native Server ready. Listening on http://{}", addr);
 
     axum::serve(listener, app.into_make_service()).await?;
