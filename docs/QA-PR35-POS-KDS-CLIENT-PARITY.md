@@ -1,0 +1,20 @@
+# POS/KDS client parity review — 2026-12-23
+
+Scope: source-only review of exact PR35 head b947eb5e20c46044f3a2141f67b177212ae83bca. Native safeguards passed their targeted tests; this is a separate review hold, not a duplicate run or claim of reproduced UI failures. No client code changes, installations, real tender, hardware, or deployment.
+
+| Severity | Evidence | Required acceptance |
+|---|---|---|
+| High | apps/pos/src/views/CheckoutView.tsx:183–190, 208–245: durable finalize_payment uses total as amount, not actual cash tender, and queues cash/comp, while native standalone sync_deltas now accepts only explicit cash, and compares tender on replay. | Establish one typed native cash command/receipt semantics; preserve a stable idempotency identity before sending, distinguish due/tender/change, ensure retry after lost reply reads durable receipt. For offline cash use a clearly pending state until authorized reconciliation; don't represent unauthorized or unsupported comp as paid. |
+| High | apps/pos/src/components/CheckoutDrawer.tsx:164: processor-oriented checkout request uses order_id/tip_cents, not the native explicit cash contract. | Separate processor checkout from local native cash; no simulated card/scan/comp settlement advertised as supported. Preserve genuine configured processor flow independently. |
+| High | apps/pos/src/views/CheckoutView.tsx:457–489: receipt template hardcodes business address, tax ID, card digits and authorization code. RecallView.tsx:51 also hardcodes card digits. | Real receipt data must come from configured site and confirmed server/processor receipt, empty when unavailable. Example receipt data only in clearly labeled demo/test. Avoid printing/exporting pending payments as approved receipts. |
+| High / verify | packages/shared/src/api-client.ts:112–146: falls back to a device API key, and tenant selection can fall back to a fixed UUID. PR35 guarded native operations require configured local bearer session and correct site. POS staff login stores returned access token; KDS has no pin-login/auth-me reference in inspected app source. | Confirm native-session bootstrap and site selection for each client, including separate KDS device. Fail closed on missing/stale authorization; do not infer physical pairing or access from a device key. |
+| Hold | Native transfer/merge tables and create tabs handlers still have no per-request header guard in inspected source; overall route authorization is not complete. | Review all operations by role and site, preserving one shared policy. No LAN pilot until negative authorization and tenant/device matrix passes. |
+
+## Execution order
+1. Map native vs hosted paths and supported capabilities. Do not duplicate separate business rules in UI or CLI.
+2. Use authenticated site context and explicit capability state. Provide clear sign-in/expiry or forbidden feedback; no silent mock substitution.
+3. Implement native cash quote/receipt parity with integer cents; stable operation identity, no fake auth code; pending, rejected, conflict and settled states visually distinct. For unsupported comp, card or scan, explain capability instead of attempting a false payment.
+4. Verify isolated POS and KDS through actual UI, negative wrong-role/site checks and separate test device when available, using synthetic accounts/orders, no actual hardware/processor. Verify confirmed cash, lost reply/retry, changed tender conflict, underpayment, reconnect, queued/receipt status, reopen/reconcile; don't repeat already-proven unaffected native tests.
+5. Review the appropriate CI failures and remaining roles/route matrix separately; retest only changed adapters. Preserve the earlier exact artifact and evidence. No merge/deploy or real pilot.
+
+Decision: approve implementation in a separate change after review; this documentation PR has no source code changes.
