@@ -6,7 +6,7 @@ use crate::{
     },
     local_store::{
         calculate_tip_pool, BarTabRecord, CommissaryTransferRecord, CourseHoldStatus, KitchenTicket, LocalStore,
-        LocalStoreError, OrderRecord, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
+        LocalStoreError, OrderRecord, PairedDisplay, PreparedStaffPin, PurchaseOrderRecord, ReservationRecord, StaffMember, StaffRole,
         TicketStatus, TipDistributionMethod, TipParticipantInput, VendorRecord, WasteRecord,
     },
     unix_now, utc_now_iso8601,
@@ -44,8 +44,17 @@ struct InnerState {
     pin_throttles: HashMap<String, PinThrottleState>,
     sessions: HashMap<String, StandaloneSession>,
     ticket_timestamps: HashMap<String, String>,
-    registered_displays: HashMap<String, Value>,
+    registered_displays: HashMap<String, PendingDisplay>,
 }
+
+struct PendingDisplay {
+    id: String,
+    hardware_model: String,
+    challenge_digest: String,
+    issued_at: Instant,
+}
+
+const DISPLAY_CHALLENGE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 struct PinThrottleState {
@@ -643,39 +652,15 @@ pub fn diagnostics_router() -> Router {
 }
 
 async fn get_diagnostics() -> Json<Value> {
-    Json(json!({
-        "timestamp": "2026-11-15T20:00:00Z",
-        "passedCount": 13,
-        "warnCount": 0,
-        "failCount": 0,
-        "isReady": true,
-        "system": {
-            "platform": "Windows / Native Rust Engine (#![forbid(unsafe_code)])",
-            "nodeVersion": "Rust Cargo Workspace v1.3.1",
-            "totalMemoryMb": 16384,
-            "freeMemoryMb": 8192,
-            "cpuCores": 8,
-            "lanIp": "127.0.0.1"
-        },
-        "checks": [
-            { "category": "Runtimes", "name": "Native Rust Engine", "status": "PASS", "message": "culinaryos-desktop.exe & culinaryos-native active" },
-            { "category": "Database", "name": "Embedded SHA-256 Store", "status": "PASS", "message": "Atomic local database verified" },
-            { "category": "Ports", "name": "API Gateway Port 3000", "status": "PASS", "message": "Rust Axum gateway responsive" },
-            { "category": "Ports", "name": "POS Terminal Port 5172", "status": "PASS", "message": "POS SPA bundle active on :5172" },
-            { "category": "Ports", "name": "Kitchen KDS Port 5173", "status": "PASS", "message": "KDS SPA bundle active on :5173" },
-            { "category": "Ports", "name": "Back-Office Admin Port 5174", "status": "PASS", "message": "Admin SPA bundle active on :5174" },
-            { "category": "Ports", "name": "KitchenKit Port 5175", "status": "PASS", "message": "KitchenKit SPA bundle active on :5175" },
-            { "category": "Ports", "name": "CulinaryOps Port 5177", "status": "PASS", "message": "CulinaryOps SPA bundle active on :5177" },
-            { "category": "Ports", "name": "Displays & RecipeOS Port 5178", "status": "PASS", "message": "Display SPA bundle active on :5178" },
-            { "category": "Ports", "name": "Desktop Workstation Port 5180", "status": "PASS", "message": "Workstation shell active on :5180" },
-            { "category": "Compliance", "name": "FLSA Tip Pool Gate", "status": "PASS", "message": "29 U.S.C. 203(m)(2)(B) manager exclusion enforced" },
-            { "category": "Cloud Bridge", "name": "CulinaryOS SaaS Bridge", "status": "PASS", "message": "HMAC-SHA256 cloud connector ready" }
-        ]
-    }))
+    Json(json!({"timestamp":utc_now_iso8601(),"passedCount":1,"warnCount":1,"failCount":0,
+        "isReady":false,"checks":[
+            {"category":"Runtime","name":"Diagnostic endpoint","status":"PASS","message":"Local diagnostics endpoint responded"},
+            {"category":"Readiness","name":"Workstation surfaces, hardware and cloud","status":"WARN","message":"Not verified by this endpoint. Check local readiness and individual routes."}
+        ]}))
 }
 
-async fn heal_ports() -> Json<Value> {
-    Json(json!({ "ok": true, "message": "All workstation surface ports verified healthy." }))
+async fn heal_ports() -> (StatusCode, Json<Value>) {
+    (StatusCode::NOT_IMPLEMENTED, Json(json!({"ok":false,"message":"Automatic port repair is unavailable. Check the selected port and restart only the affected local service."})))
 }
 
 async fn workstation_ui(State(svc): State<StandaloneService>) -> Response {
@@ -724,6 +709,7 @@ async fn setup_status(State(svc): State<StandaloneService>) -> ApiReply {
             "activeOrderCount": guard.store.list_orders().len(),
             "activeTicketCount": guard.store.list_tickets(None).len(),
             "cloudConnected": guard.cloud.is_connected(),
+            "demoCloudEnrollmentAvailable": demo_cloud_enrollment_enabled(&guard),
         }),
     )
 }
@@ -745,9 +731,9 @@ struct SetupCompleteBody {
     tables_count: u32,
     #[serde(default = "default_tax_bps")]
     tax_rate_bps: i64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     load_sample_data: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     connect_saas_demo: bool,
 }
 
@@ -759,10 +745,6 @@ fn default_tax_bps() -> i64 {
     825
 }
 
-fn default_true() -> bool {
-    true
-}
-
 async fn setup_complete(
     State(svc): State<StandaloneService>,
     Json(body): Json<SetupCompleteBody>,
@@ -771,10 +753,28 @@ async fn setup_complete(
         "Choose an owner PIN to complete setup",
     ))?;
     validate_new_staff_pin(&owner_pin)?;
+    for (value, error) in [
+        (&body.restaurant_name, "Restaurant / venue name is required (up to 128 characters)"),
+        (&body.city_state, "City & state is required (up to 128 characters)"),
+        (&body.owner_name, "Owner name is required (up to 128 characters)"),
+    ] {
+        if value.trim().is_empty() || value.chars().count() > 128 {
+            return Err(LocalStoreError::InvalidInput(error).into());
+        }
+    }
+    if !matches!(body.concept_preset.as_str(), "full-service" | "cheezies-gourmet" | "bar-taproom") {
+        return Err(LocalStoreError::InvalidInput("Choose a supported venue preset").into());
+    }
+    if body.tables_count > 120 || !(0..=2000).contains(&body.tax_rate_bps) {
+        return Err(LocalStoreError::InvalidInput("Tables must be 0–120 and tax must be 0–2000 basis points").into());
+    }
     let (snapshot, owner_id) = {
         let guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
         if guard.store.is_setup_completed() {
             return Err(LocalStoreError::Conflict("Workstation setup is already complete").into());
+        }
+        if body.connect_saas_demo && !demo_cloud_enrollment_enabled(&guard) {
+            return Err(LocalStoreError::InvalidInput("Demo cloud enrollment is unavailable on this workstation; leave it unchecked").into());
         }
         let snapshot = guard.store.snapshot_pin_login(&owner_pin)?;
         let owner_id = snapshot.candidates.first().map(|staff| staff.id);
@@ -2429,20 +2429,68 @@ async fn list_waste_handler(State(svc): State<StandaloneService>) -> ApiReply {
     ok(StatusCode::OK, json!({ "ok": true, "data": waste }))
 }
 
-async fn list_displays_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let displays = guard.store.list_displays();
+fn require_display_manager(state: &mut InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let staff = require_configured_staff(state, headers)?;
+    if !matches!(staff.role, StaffRole::Owner | StaffRole::Manager) {
+        return Err(LocalStoreError::Forbidden("Owner or manager authorization required").into());
+    }
+    Ok(())
+}
+
+fn valid_display_station(value: &str) -> bool {
+    matches!(value, "all" | "expo" | "hot" | "grill" | "cold" | "fry" | "bar")
+}
+
+fn device_view(display: &PairedDisplay) -> Value {
+    json!({
+        "id": display.id, "deviceId": display.id, "name": display.name,
+        "deviceName": display.name, "screenType": display.screen_type,
+        "hardwareModel": display.hardware_model,
+        "isPaired": true, "assignedMode": if display.screen_type == "kds" { "kitchen" } else { "guest" },
+        "assignedView": display.station,
+        "configuration": { "brand": "culinaryos" }
+    })
+}
+
+fn pending_view(display: &PendingDisplay) -> Value {
+    json!({"deviceId":display.id, "hardwareModel":display.hardware_model,
+           "isPaired":false, "assignedMode":null, "assignedView":null,
+           "configuration": {"brand":"culinaryos"}})
+}
+
+fn display_session(state: &mut InnerState, token: &str) -> Result<Value, ApiError> {
+    if token.is_empty() || !token.starts_with("cos_disp_") {
+        return Err(LocalStoreError::Unauthorized.into());
+    }
+    let digest = sha256_hex(token);
+    if let Some(display) = state.store.paired_display(&digest) {
+        return Ok(device_view(&display));
+    }
+    state.registered_displays.retain(|_, d| d.issued_at.elapsed() < DISPLAY_CHALLENGE_TTL);
+    state.registered_displays.get(&digest).map(pending_view)
+        .ok_or_else(|| LocalStoreError::Unauthorized.into())
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' ')).filter(|(s, _)| s.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token)
+}
+
+async fn list_displays_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    // Legacy demo records may remain in their original store, but convey no authorization.
+    let displays: Vec<Value> = guard.store.paired_displays().iter().map(device_view).collect();
     ok(StatusCode::OK, json!({ "ok": true, "data": displays }))
 }
 
-async fn discover_displays_handler(State(_svc): State<StandaloneService>) -> ApiReply {
-    ok(StatusCode::OK, json!({
-        "ok": true,
-        "data": [
-            { "id": "lan-disp-1", "name": "Kitchen Expo Wall (192.168.1.140)", "screenType": "kds" },
-            { "id": "lan-disp-2", "name": "Dining Room Board (192.168.1.141)", "screenType": "wallboard" }
-        ]
-    }))
+async fn discover_displays_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    guard.registered_displays.retain(|_, d| d.issued_at.elapsed() < DISPLAY_CHALLENGE_TTL);
+    let pending: Vec<Value> = guard.registered_displays.values().map(pending_view).collect();
+    ok(StatusCode::OK, json!({ "ok": true, "data": pending, "networkDiscovery": false }))
 }
 
 #[derive(Deserialize)]
@@ -2457,201 +2505,185 @@ struct DisplayProjectionQuery {
     brand: Option<String>,
 }
 
-fn generate_six_digit_code() -> String {
+fn generate_six_digit_code() -> Result<String, ApiError> {
     let mut buf = [0u8; 4];
-    if getrandom::fill(&mut buf).is_ok() {
-        let val = 100_000 + (u32::from_le_bytes(buf) % 900_000);
-        return format!("{val:06}");
-    }
-    let fallback = (unix_now() % 900_000) + 100_000;
-    format!("{fallback:06}")
+    getrandom::fill(&mut buf).map_err(|_| LocalStoreError::Storage)?;
+    let val = 100_000 + (u32::from_le_bytes(buf) % 900_000);
+    Ok(format!("{val:06}"))
 }
 
 async fn register_display_native_handler(
     State(svc): State<StandaloneService>,
     body: Option<Json<Value>>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    if guard.registered_displays.len() >= 256 {
-        let paired_codes: BTreeSet<String> = guard
-            .store
-            .list_displays()
-            .into_iter()
-            .filter(|d| d.is_paired)
-            .map(|d| d.pairing_code)
-            .collect();
-        let victim = guard
-            .registered_displays
-            .iter()
-            .filter(|(_, v)| {
-                let code = v.get("pairingCode").and_then(Value::as_str).unwrap_or_default();
-                !paired_codes.contains(code)
-            })
-            .min_by(|a, b| {
-                let ta = a.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                ta.cmp(tb)
-            })
-            .or_else(|| {
-                guard.registered_displays.iter().min_by(|a, b| {
-                    let ta = a.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                    let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                    ta.cmp(tb)
-                })
-            })
-            .map(|(k, _)| k.clone());
-        if let Some(key) = victim {
-            guard.registered_displays.remove(&key);
-        }
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    if !guard.store.is_setup_completed() {
+        return Err(LocalStoreError::Forbidden("Complete workstation setup first").into());
     }
-    let device_id = format!("disp-reg-{}", Uuid::new_v4().as_simple());
-    let device_token = opaque_token("cos_disp_")?;
-    let pairing_code = generate_six_digit_code();
-    let hardware_model: String = body
-        .as_ref()
-        .and_then(|b| b.get("hardwareModel").and_then(Value::as_str))
-        .unwrap_or("Local Display")
-        .chars()
-        .take(128)
-        .collect();
-    let record = json!({
-        "deviceId": device_id,
-        "deviceToken": device_token,
-        "pairingCode": pairing_code,
-        "hardwareModel": hardware_model,
-        "isPaired": false,
-        "assignedMode": "kitchen",
-        "assignedView": "all",
-        "configuration": { "brand": "amberos" },
-        "registeredAt": utc_now_iso8601(),
-    });
-    guard.registered_displays.insert(device_token, record.clone());
+    guard.registered_displays.retain(|_, d| d.issued_at.elapsed() < DISPLAY_CHALLENGE_TTL);
+    if guard.registered_displays.len() >= 256 {
+        return Err(LocalStoreError::Conflict("Display registration capacity reached; wait for expiry").into());
+    }
+    // Avoid collisions without replacing another pending or paired device.
+    let mut code = generate_six_digit_code()?;
+    for _ in 0..16 {
+        if !guard.registered_displays.values().any(|d| d.challenge_digest == sha256_hex(&code)) { break; }
+        code = generate_six_digit_code()?;
+    }
+    if guard.registered_displays.values().any(|d| d.challenge_digest == sha256_hex(&code)) {
+        return Err(LocalStoreError::Conflict("Could not issue unique display challenge").into());
+    }
+    let token = opaque_token("cos_disp_")?;
+    let pending = PendingDisplay {
+        id: format!("disp-{}", Uuid::new_v4().as_simple()),
+        hardware_model: body.as_ref().and_then(|b| b.get("hardwareModel").and_then(Value::as_str))
+            .unwrap_or("Local Display").chars().take(128).collect(),
+        challenge_digest: sha256_hex(&code),
+        issued_at: Instant::now(),
+    };
+    let mut record = pending_view(&pending);
+    record["deviceToken"] = json!(token);
+    record["pairingCode"] = json!(code);
+    record["expiresInSeconds"] = json!(DISPLAY_CHALLENGE_TTL.as_secs());
+    guard.registered_displays.insert(sha256_hex(&token), pending);
     ok(StatusCode::OK, json!({ "ok": true, "data": record }))
 }
 
 async fn display_session_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Query(q): Query<DisplaySessionQuery>,
 ) -> ApiReply {
-    let token = q
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+    // Legacy clients can poll by query token, but should migrate to Authorization.
+    let token = bearer(&headers).or(q.token.as_deref())
         .ok_or(LocalStoreError::InvalidInput("Display token required"))?;
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let mut session = guard
-        .registered_displays
-        .get(token)
-        .cloned()
-        .ok_or(LocalStoreError::NotFound("Display session not found"))?;
-    if let Some(code) = session.get("pairingCode").and_then(Value::as_str).map(str::to_owned) {
-        if let Some(paired) = guard.store.list_displays().into_iter().find(|d| d.pairing_code == code && d.is_paired) {
-            if let Some(obj) = session.as_object_mut() {
-                obj.insert("isPaired".to_string(), json!(true));
-                obj.insert("deviceName".to_string(), json!(paired.name));
-                obj.insert("screenType".to_string(), json!(paired.screen_type));
-            }
-        }
-    }
-    ok(StatusCode::OK, json!({ "ok": true, "data": session }))
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let record = display_session(&mut guard, token)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": record }))
 }
 
 async fn display_heartbeat_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiReply {
-    let token = body
-        .get("deviceToken")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let now_iso = utc_now_iso8601();
-    if !token.is_empty() {
-        if let Ok(mut guard) = svc.inner.lock() {
-            if let Some(entry) = guard.registered_displays.get_mut(&token) {
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.insert("lastSeenAt".to_string(), json!(now_iso));
-                }
+    let token = bearer(&headers).or_else(|| body.get("deviceToken").and_then(Value::as_str))
+        .ok_or(LocalStoreError::Unauthorized)?;
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    display_session(&mut guard, token)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": {"remoteCommand":null, "timestamp":utc_now_iso8601()} }))
+}
+
+fn kitchen_display_station(state: &mut InnerState, headers: &HeaderMap, requested: &str) -> Result<String, ApiError> {
+    if !valid_display_station(requested) { return Err(LocalStoreError::InvalidInput("Unsupported kitchen view").into()); }
+    if let Some(token) = bearer(headers).filter(|t| t.starts_with("cos_disp_")) {
+        let mut tenants = headers.get_all("x-tenant-id").iter();
+        if let Some(value) = tenants.next() {
+            if value.to_str().ok().and_then(|v| v.parse::<Uuid>().ok()) != Some(state.store.site_id()) || tenants.next().is_some() {
+                return Err(LocalStoreError::Forbidden("Workstation site does not match").into());
             }
         }
-    }
-    ok(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "data": {
-                "remoteCommand": null,
-                "timestamp": now_iso,
+        let dev = state.store.paired_display(&sha256_hex(token)).ok_or(LocalStoreError::Unauthorized)?;
+        if dev.screen_type != "kds" {
+            return Err(LocalStoreError::Forbidden("Display is not assigned to a kitchen station").into());
+        }
+        // An omitted/all view must not escape a single-station assignment.
+        if dev.station != "all" && dev.station != "expo" {
+            if requested != "all" && requested != dev.station {
+                return Err(LocalStoreError::Forbidden("Kitchen display station mismatch").into());
             }
-        }),
-    )
+            return Ok(dev.station);
+        }
+        return Ok(requested.to_string());
+    }
+    require_kitchen_staff(state, headers)?;
+    Ok(requested.to_string())
 }
 
 async fn display_projection_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Query(q): Query<DisplayProjectionQuery>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let site_id = guard.store.site_id();
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let mode = q.mode.as_deref().unwrap_or("kitchen");
+    let view = q.view.as_deref().unwrap_or(if mode == "kitchen" { "all" } else { "menu" });
     let now_iso = utc_now_iso8601();
-    let station_filter = q.view.as_deref().filter(|v| !v.is_empty() && *v != "all" && *v != "expo");
-    let raw_tickets = guard.store.list_tickets(station_filter);
-    let tickets: Vec<Value> = raw_tickets
-        .iter()
-        .map(|t| {
-            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
-            serialize_ticket_for_ui(site_id, t, &ts)
-        })
-        .collect();
-    let menu = guard.store.list_menu();
-    // Board-ready category grouping for the menu board + Cast receiver.
-    // BTreeMap keeps category order deterministic across polls.
-    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for item in &menu {
-        groups.entry(item.category.clone()).or_default().push(json!({
-            "id": item.id,
-            "name": item.name,
-            "priceCents": item.price_cents,
-            "available": item.available,
-            "isSoldOut": !item.available,
-        }));
+    if !guard.store.is_setup_completed() {
+        return Err(LocalStoreError::Forbidden("Complete workstation setup first").into());
     }
-    let categories: Vec<Value> = groups
-        .into_iter()
-        .map(|(name, items)| json!({ "name": name, "items": items }))
-        .collect();
-    ok(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "data": {
-                "mode": q.mode.unwrap_or_else(|| "kitchen".to_string()),
-                "view": q.view.unwrap_or_else(|| "all".to_string()),
-                "brand": q.brand.unwrap_or_else(|| "amberos".to_string()),
-                "tickets": tickets,
-                "menu": menu,
-                "categories": categories,
-                "updatedAt": now_iso,
-            }
-        }),
-    )
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut public_menu = Vec::new();
+    for item in guard.store.list_menu() {
+        let item_json = json!({"id":item.id,"name":item.name,"category":item.category,
+            "priceCents":item.price_cents,"available":item.available,"isSoldOut":!item.available});
+        public_menu.push(item_json.clone());
+        groups.entry(item.category).or_default().push(item_json);
+    }
+    let categories: Vec<Value> = groups.into_iter().map(|(name, items)| json!({"name":name,"items":items})).collect();
+    let (tickets, actual_view) = match mode {
+        "guest" | "menu" if view == "menu" => (Vec::<Value>::new(), "menu".to_string()),
+        "kitchen" => {
+            let station = kitchen_display_station(&mut guard, &headers, view)?;
+            let filter = if matches!(station.as_str(), "all" | "expo") { None } else { Some(station.as_str()) };
+            let site = guard.store.site_id();
+            let tickets = guard.store.list_tickets(filter).iter().map(|ticket| {
+                let ts = record_ticket_timestamp(&mut guard, &ticket.id, &now_iso);
+                serialize_ticket_for_ui(site, ticket, &ts)
+            }).collect();
+            (tickets, station)
+        }
+        _ => return Err(LocalStoreError::InvalidInput("Unsupported display mode or view").into()),
+    };
+    ok(StatusCode::OK, json!({"ok":true,"data":{"mode":mode,"view":actual_view,"brand":q.brand.unwrap_or_else(||"culinaryos".into()),
+        "tickets":tickets,"menu":public_menu,"categories":categories,"updatedAt":now_iso}}))
 }
 
 #[derive(Deserialize)]
 struct PairDisplayBody {
+    #[serde(alias = "pairingCode")]
     pairing_code: String,
     name: String,
+    #[serde(alias = "screenType")]
     screen_type: String,
+    #[serde(default)]
+    station: Option<String>,
 }
 
 async fn pair_display_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Json(body): Json<PairDisplayBody>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let disp = guard.store.pair_display(&body.pairing_code, &body.name, &body.screen_type)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": disp }))
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    if body.name.trim().is_empty() || body.name.chars().count() > 128 {
+        return Err(LocalStoreError::InvalidInput("Provide a display name up to 128 characters").into());
+    }
+    let station = match body.screen_type.as_str() {
+        "kds" => {
+            let station = body.station.as_deref().unwrap_or("all");
+            if !valid_display_station(station) { return Err(LocalStoreError::InvalidInput("Unsupported kitchen station").into()); }
+            station.to_string()
+        }
+        "wallboard" | "menu" | "menu-board" if body.station.is_none() || body.station.as_deref() == Some("menu") => "menu".to_string(),
+        _ => return Err(LocalStoreError::InvalidInput("Unsupported display role or station").into()),
+    };
+    let code = body.pairing_code.trim();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(LocalStoreError::InvalidInput("Invalid or expired display challenge").into());
+    }
+    guard.registered_displays.retain(|_, d| d.issued_at.elapsed() < DISPLAY_CHALLENGE_TTL);
+    let code_digest = sha256_hex(code);
+    let key = guard.registered_displays.iter().find(|(_, d)| d.challenge_digest == code_digest)
+        .map(|(key, _)| key.clone()).ok_or(LocalStoreError::NotFound("Invalid or expired display challenge"))?;
+    let pending = guard.registered_displays.get(&key).unwrap();
+    let display = PairedDisplay { id:pending.id.clone(), name:body.name.trim().to_string(),
+        screen_type:body.screen_type, station, hardware_model:pending.hardware_model.clone() };
+    // Atomic under the store mutex; consume only after durable enrollment succeeds.
+    guard.store.enroll_display(key.clone(), display.clone())?;
+    guard.registered_displays.remove(&key);
+    ok(StatusCode::OK, json!({ "ok": true, "data": device_view(&display) }))
 }
 
 async fn hardware_print_handler(
@@ -3570,60 +3602,58 @@ async fn ops_labor_native_handler(State(svc): State<StandaloneService>) -> ApiRe
     )
 }
 
-async fn launcher_config_native_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "workstationPort": 3000,
-            "workstationUrl": "http://127.0.0.1:3000",
-            "displays": guard.store.list_displays()
-        }),
-    )
+async fn launcher_config_native_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    let displays: Vec<Value> = guard.store.paired_displays().iter().map(device_view).collect();
+    // Same-origin URL; never claim a fixed or remotely accessible host port.
+    ok(StatusCode::OK, json!({"workstationUrl":"/","displays":displays}))
 }
 
-async fn displays_bump_native_handler(Json(body): Json<Value>) -> ApiReply {
-    ok(StatusCode::OK, json!({ "bumped": true, "payload": body }))
+async fn displays_bump_native_handler(
+    State(svc): State<StandaloneService>, headers: HeaderMap, Json(body): Json<Value>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    let station = kitchen_display_station(&mut guard, &headers, "all")?;
+    let id = body.get("ticketId").or_else(||body.get("ticket_id")).and_then(Value::as_str)
+        .ok_or(LocalStoreError::InvalidInput("Ticket ID required"))?;
+    let filter = if matches!(station.as_str(), "all" | "expo") { None } else { Some(station.as_str()) };
+    if !guard.store.list_tickets(filter).iter().any(|t| t.id == id) {
+        return Err(LocalStoreError::NotFound("Ticket not found at assigned station").into());
+    }
+    let ticket = guard.store.bump_ticket(id)?;
+    guard.ticket_timestamps.remove(&ticket.id);
+    ok(StatusCode::OK, json!({"bumped":true,"ticketId":ticket.id}))
 }
 
 async fn update_display_native_handler(
-    State(svc): State<StandaloneService>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<Value>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
+    AxumPath(id): AxumPath<String>, Json(body): Json<Value>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let name = body
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let screen_type = body
-        .get("screen_type")
-        .or_else(|| body.get("screenType"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let updated = guard.store.update_display(&id, name, screen_type)?;
-    ok(
-        StatusCode::OK,
-        json!({
-            "id": updated.id,
-            "name": updated.name,
-            "screenType": updated.screen_type,
-            "pairingCode": updated.pairing_code,
-            "isPaired": updated.is_paired,
-            "lastSeenAt": updated.last_seen_at,
-            "updated": true,
-            "display": updated
-        }),
-    )
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    let prior = guard.store.paired_displays().into_iter().find(|d|d.id==id)
+        .ok_or(LocalStoreError::NotFound("Enrolled display not found"))?;
+    if body.get("screen_type").or_else(||body.get("screenType")).and_then(Value::as_str)
+        .is_some_and(|s| s != prior.screen_type) ||
+        body.get("station").and_then(Value::as_str).is_some_and(|s| s != prior.station) {
+        return Err(LocalStoreError::InvalidInput("Revoke and re-enroll to change display role or station").into());
+    }
+    let name = body.get("name").and_then(Value::as_str).unwrap_or(&prior.name).trim();
+    if name.is_empty() || name.chars().count() > 128 {
+        return Err(LocalStoreError::InvalidInput("Provide a display name up to 128 characters").into());
+    }
+    let updated = guard.store.rename_paired_display(&id, name.to_string())?;
+    ok(StatusCode::OK, json!({"updated":true,"display":device_view(&updated),"id":updated.id,"name":updated.name}))
 }
 
 async fn delete_display_native_handler(
-    State(svc): State<StandaloneService>,
-    AxumPath(id): AxumPath<String>,
+    State(svc): State<StandaloneService>, headers: HeaderMap, AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    guard.store.delete_display(&id)?;
-    ok(StatusCode::OK, json!({ "id": id, "deleted": true }))
+    let mut guard = svc.inner.lock().map_err(|_| LocalStoreError::Storage)?;
+    require_display_manager(&mut guard, &headers)?;
+    guard.store.revoke_paired_display(&id)?;
+    ok(StatusCode::OK, json!({"id":id,"deleted":true}))
 }
 
 async fn apply_template_native_handler(
@@ -4105,7 +4135,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Amber OS — Restaurant Workstation</title>
+  <title>CulinaryOS — Restaurant Workstation</title>
   <style>
     /* Amber OS Design System Tokens (docs/design/amber-os/tokens.json dark theme) */
     :root {
@@ -4519,7 +4549,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
 </head>
 <body>
   <div class="shell">
-    <aside class="icon-rail" id="amber-rail" aria-label="Amber OS Navigation Rail">
+    <aside class="icon-rail" id="amber-rail" aria-label="CulinaryOS Navigation Rail">
       <div class="rail-header">
         <div class="brand-link">
           <div class="brand-mark" aria-hidden="true">
@@ -4530,7 +4560,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             </svg>
           </div>
           <div class="venue-info">
-            <span class="brand-title">Amber OS</span>
+            <span class="brand-title">CulinaryOS</span>
             <span class="venue-name" id="display-venue-name">Local Workstation</span>
             <span class="venue-meta">
               <span class="pulse-dot"></span>
@@ -4671,15 +4701,15 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
     </aside>
 
     <main class="viewport">
-      <iframe id="surface-frame" src="/pos/" title="Amber OS Workspace Surface"></iframe>
+      <iframe id="surface-frame" src="/pos/" title="CulinaryOS Workspace Surface"></iframe>
     </main>
   </div>
 
   <!-- Command Palette Modal (Ctrl+K) -->
-  <div class="modal-overlay" id="cmd-modal" role="dialog" aria-modal="true" aria-label="Amber OS Command Switcher">
+  <div class="modal-overlay" id="cmd-modal" role="dialog" aria-modal="true" aria-label="CulinaryOS Command Switcher">
     <div class="modal-content" style="max-width:480px;">
       <div class="modal-header">
-        <h3>Amber OS Quick Switch</h3>
+        <h3>CulinaryOS Quick Switch</h3>
         <button type="button" class="tool-btn" onclick="closeCommandPalette()">Close</button>
       </div>
       <div class="modal-body">
@@ -4714,7 +4744,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
         <button type="button" class="tool-btn" onclick="closePairingModal()">Close</button>
       </div>
       <div class="modal-body">
-        <p style="font-size:13px;color:var(--text-muted);margin-top:0;">Scan with Amber OS Handheld or mobile browser on the local network:</p>
+        <p style="font-size:13px;color:var(--text-muted);margin-top:0;">Scan with CulinaryOS Handheld or mobile browser on the local network:</p>
         <div style="background:#fff;padding:20px;border-radius:10px;display:inline-block;margin:12px 0;">
           <svg width="180" height="180" viewBox="0 0 100 100" style="display:block;">
             <rect width="100" height="100" fill="#fff" />
@@ -5027,7 +5057,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Amber OS — Local Workstation Setup</title>
+  <title>CulinaryOS — Local Workstation Setup</title>
   <style>
     :root {
       --bg-0: #090D16;
@@ -5191,13 +5221,13 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 <body>
   <header>
     <div class="brand">
-      <div class="brand-mark">A</div>
+      <div class="brand-mark">C</div>
       <div>
-        <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">AMBER OS WORKSTATION SETUP</div>
-        <div style="font-family:monospace;font-size:11px;color:var(--muted);">NATIVE RUST ENGINE • LOCAL EMBEDDED SQLITE</div>
+        <div style="font-weight:800;font-size:14px;letter-spacing:0.04em;">CULINARYOS WORKSTATION SETUP</div>
+        <div style="font-family:monospace;font-size:11px;color:var(--muted);">LOCAL NATIVE RUNTIME • LOCAL DATA STORE</div>
       </div>
     </div>
-    <span class="badge">ENGINE: #![FORBID(UNSAFE_CODE)]</span>
+    <span class="badge">LOCAL SETUP</span>
   </header>
 
   <main>
@@ -5213,21 +5243,21 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
       <!-- STEP 1 -->
       <div id="step-1" class="step-pane active">
         <h1>Step 1: Venue Identity &amp; Concept Template</h1>
-        <p class="sub">Initialize your local embedded SHA-256 database (%APPDATA%/CulinaryOS/culinaryos.db) and choose an operational preset.</p>
+        <p class="sub">Choose your venue identity and operational preset. Setup writes to this workstation’s configured local data directory.</p>
         <div class="grid-2">
           <div>
             <label for="restaurantName">Restaurant / Venue Name</label>
-            <input id="restaurantName" type="text" value="Northern Fixins Food Truck" />
+            <input id="restaurantName" type="text" required maxlength="128" oninput="this.setCustomValidity('')" />
           </div>
           <div>
             <label for="cityState">City &amp; State</label>
-            <input id="cityState" type="text" value="Bangor, ME" />
+            <input id="cityState" type="text" required maxlength="128" oninput="this.setCustomValidity('')" />
           </div>
         </div>
         <div class="grid-2">
           <div>
             <label for="ownerName">Primary Owner / GM Name</label>
-            <input id="ownerName" type="text" value="Nathaniel (Operator)" />
+            <input id="ownerName" type="text" required maxlength="128" oninput="this.setCustomValidity('')" />
           </div>
           <div>
             <label for="ownerPin">Owner POS/Admin PIN (4-8 Digits, not 1234/5678)</label>
@@ -5274,72 +5304,72 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         </div>
         <div class="hw-row">
           <div>
-            <div style="font-weight:700;font-size:14px;">Seed Starter Menu &amp; Live Demo Kitchen Tickets</div>
-            <div style="font-size:12px;color:var(--muted);">Pre-populates 12 dishes across 5 stations plus active Table 4 &amp; Bar 2 tickets for immediate POS/KDS testing.</div>
+            <div style="font-weight:700;font-size:14px;">Add optional sample orders and kitchen tickets</div>
+            <div style="font-size:12px;color:var(--muted);">Starter catalog is included; select this only to add fictional active Table 4 &amp; Bar 2 orders for testing.</div>
           </div>
-          <input id="loadSampleData" type="checkbox" checked style="width:24px;height:24px;min-height:24px;" />
+          <input id="loadSampleData" type="checkbox" style="width:24px;height:24px;min-height:24px;" />
         </div>
       </div>
 
       <!-- STEP 3 -->
       <div id="step-3" class="step-pane">
         <h1>Step 3: Local LAN Hardware &amp; ESC/POS Discovery</h1>
-        <p class="sub">Verify receipt printers, impact kitchen printers, 24V RJ11 cash drawer kick, and Stripe Terminal readers.</p>
+        <p class="sub">Hardware is not probed during local setup. Configure and test devices separately before relying on them.</p>
         <div class="hw-row">
           <div>
             <div style="font-weight:700;font-size:14px;">FOH Thermal Receipt Printer (Star TSP143IV / Epson TM-m30)</div>
             <div style="font-size:12px;color:var(--muted);">ESC/POS over TCP :9100 + 24V RJ11/RJ12 cash drawer pulse</div>
           </div>
-          <span class="hw-status">READY (SIMULATED + LAN)</span>
+          <span class="hw-status">NOT CHECKED</span>
         </div>
         <div class="hw-row">
           <div>
             <div style="font-weight:700;font-size:14px;">BOH Kitchen Impact Printer (Star SP742 / Epson TM-U220)</div>
             <div style="font-size:12px;color:var(--muted);">High-heat grease-resistant impact ticket routing</div>
           </div>
-          <span class="hw-status">READY (SIMULATED + LAN)</span>
+          <span class="hw-status">NOT CHECKED</span>
         </div>
         <div class="hw-row">
           <div>
             <div style="font-weight:700;font-size:14px;">Card-Present Reader (Stripe Terminal WisePOS E / S700)</div>
-            <div style="font-size:12px;color:var(--muted);">Bring-Your-Own-Stripe Connect Standard • SAQ-A Out-of-Scope</div>
+            <div style="font-size:12px;color:var(--muted);">Card reader integration requires separate configuration • No PCI or device verification performed</div>
           </div>
-          <span class="hw-status">SAQ-A VERIFIED</span>
+          <span class="hw-status">NOT CHECKED</span>
         </div>
       </div>
 
       <!-- STEP 4 -->
       <div id="step-4" class="step-pane">
         <h1>Step 4: Optional CulinaryOS SaaS Cloud Bridge</h1>
-        <p class="sub">Your workstation runs 100% offline forever. Enrolling in the SaaS Cloud Bridge unlocks offsite SHA-256 backup and online order relay.</p>
+        <p class="sub">Local setup does not require cloud enrollment. No connectivity or external service is verified here.</p>
         <div class="hw-row">
           <div>
-            <div style="font-weight:700;font-size:14px;">Enroll Demo SaaS Pro Entitlement Grant</div>
-            <div style="font-size:12px;color:var(--muted);">Issues an HMAC-SHA256 SignedSaasGrant unlocking cloud_storage_sync, online_ordering_bridge, ai_autopilot &amp; managed_stripe_connect.</div>
+            <div style="font-weight:700;font-size:14px;">Optional demo cloud entitlement</div>
+            <div style="font-size:12px;color:var(--muted);">Available only when this workstation has explicitly enabled demo enrollment. Leave unchecked for local-only setup.</div>
           </div>
-          <input id="connectSaasDemo" type="checkbox" checked style="width:24px;height:24px;min-height:24px;" />
+          <input id="connectSaasDemo" type="checkbox" disabled style="width:24px;height:24px;min-height:24px;" />
         </div>
         <div class="hw-row">
           <div>
             <div style="font-weight:700;font-size:14px;">Production Cloud Bridge Endpoint</div>
-            <div style="font-size:12px;color:var(--muted);">https://culinaryos-api.up.railway.app (24-Hour Offline Grace Window)</div>
+            <div style="font-size:12px;color:var(--muted);">Not contacted by setup</div>
           </div>
-          <span class="hw-status">ONLINE</span>
+          <span class="hw-status" style="color:var(--muted);">NOT CHECKED</span>
         </div>
       </div>
 
       <!-- STEP 5 -->
       <div id="step-5" class="step-pane">
         <h1>Step 5: Preflight Verification &amp; Workstation Launch</h1>
-        <p class="sub">All 8 local CulinaryOS React surfaces and the embedded Rust gateway are online on Port 3000 and ready.</p>
+        <p class="sub">Local API and each application route are checked separately. Missing application bundles are not installed by this setup. Route response does not prove production readiness.</p>
         <ul class="check-list">
-          <li><span>Master Workstation Shell (127.0.0.1:3000/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F1 — Point of Sale Terminal (/pos/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F2 — Kitchen Display System (/kds/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F3 — Back-Office Admin &amp; MRP (/admin/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F4 — KitchenKit Prep &amp; Yield (/kitchenkit/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F6 — Wallboard &amp; Expo (/display/)</span><span style="color:var(--emerald);">ONLINE</span></li>
-          <li><span>F7 — CulinaryOps Finance &amp; FLSA (/ops/)</span><span style="color:var(--emerald);">ONLINE</span></li>
+          <li><span>Local API readiness (/ready)</span><span data-check-route="/ready" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>Point of Sale (/pos/)</span><span data-check-route="/pos/" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>Kitchen Display (/kds/)</span><span data-check-route="/kds/" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>Back-Office Admin (/admin/)</span><span data-check-route="/admin/" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>KitchenKit (/kitchenkit/)</span><span data-check-route="/kitchenkit/" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>Wallboard &amp; Expo (/display/)</span><span data-check-route="/display/" style="color:var(--muted);">NOT CHECKED</span></li>
+          <li><span>CulinaryOps (/ops/)</span><span data-check-route="/ops/" style="color:var(--muted);">NOT CHECKED</span></li>
         </ul>
       </div>
     </div>
@@ -5365,6 +5395,40 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
       });
     }
 
+    async function checkRoutes() {
+      await Promise.all(Array.from(document.querySelectorAll('[data-check-route]')).map(async el => {
+        const route = el.dataset.checkRoute;
+        el.textContent = 'CHECKING';
+        try {
+          const response = await fetch(route, {cache:'no-store', redirect:'error'});
+          const reachable = response.ok && (route !== '/ready' || (await response.json()).ok === true);
+          el.textContent = reachable ? 'RESPONDS' : 'UNAVAILABLE (' + response.status + ')';
+          el.style.color = reachable ? 'var(--emerald)' : 'var(--muted)';
+        } catch (_) {
+          el.textContent = 'UNAVAILABLE';
+          el.style.color = 'var(--muted)';
+        }
+      }));
+    }
+    async function loadSetupCapabilities() {
+      try {
+        const response = await fetch('/v1/setup/status', {cache:'no-store'});
+        const json = await response.json();
+        const box = document.getElementById('connectSaasDemo');
+        box.disabled = !json.data || json.data.demoCloudEnrollmentAvailable !== true;
+      } catch (_) { /* fail closed */ }
+    }
+    loadSetupCapabilities();
+
+    function validateVenue() {
+      for (const id of ['restaurantName', 'cityState', 'ownerName']) {
+        const field = document.getElementById(id);
+        field.setCustomValidity(field.value.trim() ? '' : 'Enter this required field.');
+        if (!field.reportValidity()) return false;
+      }
+      return true;
+    }
+
     function renderStep() {
       document.getElementById('setup-error').style.display = 'none';
       for (let i = 1; i <= 5; i++) {
@@ -5373,6 +5437,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         pill.classList.toggle('active', i === currentStep);
         pill.classList.toggle('done', i < currentStep);
       }
+      if (currentStep === 5) checkRoutes();
       document.getElementById('btn-back').style.visibility = currentStep > 1 ? 'visible' : 'hidden';
       document.getElementById('step-counter').textContent = 'STEP ' + currentStep + ' OF 5';
       document.getElementById('btn-next').textContent = currentStep === 5 ? 'Complete Installation & Launch Workstation' : 'Continue Setup';
@@ -5387,6 +5452,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 
     async function nextStep() {
       if (currentStep === 1) {
+        if (!validateVenue()) return;
         const pin = document.getElementById('ownerPin');
         pin.setCustomValidity(!/^\d{4,8}$/.test(pin.value) || pin.value === '1234' || pin.value === '5678'
           ? 'Choose a non-default PIN with 4–8 digits.' : '');
@@ -5412,6 +5478,9 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
       btn.disabled = true;
       btn.textContent = 'PROVISIONING WORKSTATION...';
 
+      if (['restaurantName','cityState','ownerName'].some(id => !document.getElementById(id).value.trim())) {
+        currentStep = 1; renderStep(); validateVenue(); return;
+      }
       const pinValue = (document.getElementById('ownerPin').value || '').trim();
       if (!/^\d{4,8}$/.test(pinValue) || pinValue === '1234' || pinValue === '5678') {
         fail('Owner PIN must be 4–8 digits and not a default (1234 / 5678). Go back to Step 1 to change it.');
@@ -5427,7 +5496,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
         tablesCount: Number(document.getElementById('tablesCount').value),
         taxRateBps: Number(document.getElementById('taxRateBps').value || '825'),
         loadSampleData: document.getElementById('loadSampleData').checked,
-        connectSaasDemo: document.getElementById('connectSaasDemo').checked
+        connectSaasDemo: !document.getElementById('connectSaasDemo').disabled && document.getElementById('connectSaasDemo').checked
       };
 
       try {
@@ -5445,7 +5514,7 @@ const FIRST_RUN_INSTALLER_HTML: &str = r#"<!DOCTYPE html>
           fail((json.error && json.error.message) || ('Setup failed (HTTP ' + res.status + '). Nothing was saved.'));
         }
       } catch (e) {
-        fail('Setup request failed: ' + (e && e.message ? e.message : 'network error') + '. Nothing was saved.');
+        fail('Setup request failed: ' + (e && e.message ? e.message : 'network error') + '. Check the setup status before retrying.');
       }
     }
   </script>
@@ -5495,6 +5564,123 @@ mod tests {
         }
         let staff = guard.store.list_staff().into_iter().find(|s| s.role == StaffRole::Owner).unwrap();
         guard.issue_session(&staff).unwrap_or_else(|_| panic!("fixture session issuance failed"))
+    }
+
+    #[tokio::test]
+    async fn pr36_display_safeguards() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pairing.db");
+        let site = Uuid::from_u128(54036);
+        let svc = StandaloneService::open(&path, site, String::new()).unwrap();
+        let owner = route_fixture_owner(&svc);
+        let app = svc.clone().router();
+        let (_, a) = test_request(&app, "POST", "/v1/displays/register", Some(json!({"hardwareModel":"A"})), None).await;
+        let (_, b) = test_request(&app, "POST", "/v1/displays/register", Some(json!({"hardwareModel":"B"})), None).await;
+        let a = a["data"].clone();
+        let b = b["data"].clone();
+        let at = a["deviceToken"].as_str().unwrap();
+        let bt = b["deviceToken"].as_str().unwrap();
+        let code = a["pairingCode"].as_str().unwrap();
+        assert_ne!(at, bt);
+        assert_ne!(a["deviceId"], b["deviceId"]);
+        assert_eq!(a["isPaired"], false);
+        let pair = json!({"pairingCode":code,"name":"Review grill","screenType":"kds","station":"grill"});
+        for path in ["/v1/displays","/v1/displays/discover","/v1/displays/launcher-config","/v1/displays/projection?mode=kitchen&view=all"] {
+            assert_eq!(test_request(&app,"GET",path,None,None).await.0,StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(test_request(&app,"POST","/v1/displays/pair",Some(pair.clone()),None).await.0,StatusCode::UNAUTHORIZED);
+        let fake = json!({"pairingCode":"invalid","name":"fake","screenType":"kds"});
+        assert_eq!(test_request(&app,"POST","/v1/displays/pair",Some(fake),Some(&owner)).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(test_request(&app,"POST","/v1/displays/heartbeat",Some(json!({"deviceToken":"bogus"})),None).await.0,StatusCode::UNAUTHORIZED);
+        assert_eq!(test_request(&app,"GET","/v1/displays/session",None,None).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+        let (_, pre) = test_request(&app,"GET","/v1/displays/session",None,Some(at)).await;
+        assert_eq!(pre["data"]["isPaired"], false);
+        assert!(pre["data"].get("pairingCode").is_none());
+        assert_eq!(test_request(&app,"GET","/v1/displays/projection?mode=kitchen&view=all",None,Some(at)).await.0,StatusCode::UNAUTHORIZED);
+        let (status, paired) = test_request(&app,"POST","/v1/displays/pair",Some(pair.clone()),Some(&owner)).await;
+        assert_eq!(status,StatusCode::OK);
+        let id = paired["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(id,a["deviceId"]);
+        assert!(paired["data"].get("deviceToken").is_none());
+        assert_eq!(test_request(&app,"POST","/v1/displays/pair",Some(pair),Some(&owner)).await.0,StatusCode::NOT_FOUND);
+        let (_, unpaired) = test_request(&app,"GET","/v1/displays/session",None,Some(bt)).await;
+        assert_eq!(unpaired["data"]["isPaired"],false);
+        // Test expiry without waiting or introducing a production bypass.
+        svc.inner.lock().unwrap().registered_displays.get_mut(&sha256_hex(bt)).unwrap().issued_at = Instant::now()-DISPLAY_CHALLENGE_TTL;
+        let expired = json!({"pairingCode":b["pairingCode"],"name":"Expired","screenType":"kds"});
+        assert_eq!(test_request(&app,"POST","/v1/displays/pair",Some(expired),Some(&owner)).await.0,StatusCode::NOT_FOUND);
+        assert_eq!(test_request(&app,"GET","/v1/displays/session",None,Some(bt)).await.0,StatusCode::UNAUTHORIZED);
+        {
+            let mut guard = svc.inner.lock().unwrap();
+            guard.store.create_order(Some("qa-display-order".into()), "Test".into(),
+                vec![("item-smashburger".into(),1,1,1),("item-fries".into(),1,1,1)]).unwrap();
+            guard.store.send_order_to_kitchen("qa-display-order").unwrap();
+        }
+        let (status, view) = test_request(&app,"GET","/v1/displays/projection?mode=kitchen&view=all",None,Some(at)).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(view["data"]["view"],"grill");
+        let tickets = view["data"]["tickets"].as_array().unwrap();
+        assert!(!tickets.is_empty());
+        assert!(tickets.iter().all(|t| t["station"]=="grill"));
+        assert_eq!(test_request(&app,"GET","/v1/displays/projection?mode=kitchen&view=fry",None,Some(at)).await.0,StatusCode::FORBIDDEN);
+        let (_, guest) = test_request(&app,"GET","/v1/displays/projection?mode=guest&view=menu",None,None).await;
+        assert!(guest["data"]["tickets"].as_array().unwrap().is_empty());
+        assert!(guest["data"]["menu"].as_array().unwrap().iter().all(|m|m.get("station").is_none()));
+        assert_eq!(test_request(&app,"GET","/v1/displays/projection?mode=invalid",None,None).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(test_request(&app,"POST","/v1/displays/heartbeat",Some(json!({})),Some(at)).await.0,StatusCode::OK);
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(!persisted.contains(at));
+        assert!(persisted.contains(&sha256_hex(at)));
+        drop(app); drop(svc);
+        let svc = StandaloneService::open(&path, site, String::new()).unwrap();
+        let owner = route_fixture_owner(&svc);
+        let app = svc.clone().router();
+        let (status, session) = test_request(&app,"GET","/v1/displays/session",None,Some(at)).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(session["data"]["deviceId"],id);
+        assert_eq!(session["data"]["assignedView"],"grill");
+        let route=format!("/v1/displays/{id}");
+        assert_eq!(test_request(&app,"DELETE",&route,None,None).await.0,StatusCode::UNAUTHORIZED);
+        assert_eq!(test_request(&app,"PATCH",&route,Some(json!({"screenType":"menu"})),Some(&owner)).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(test_request(&app,"DELETE",&route,None,Some(&owner)).await.0,StatusCode::OK);
+        assert_eq!(test_request(&app,"GET","/v1/displays/session",None,Some(at)).await.0,StatusCode::UNAUTHORIZED);
+        drop(app); drop(svc);
+        let app=StandaloneService::open(&path,site,String::new()).unwrap().router();
+        assert_eq!(test_request(&app,"GET","/v1/displays/session",None,Some(at)).await.0,StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn pr36_onboarding_safeguards() {
+        let tmp=tempfile::tempdir().unwrap();
+        let svc=StandaloneService::open(&tmp.path().join("setup.db"),Uuid::from_u128(54037),String::new()).unwrap();
+        let app=svc.clone().router();
+        let body=json!({"restaurantName":"Fictional Test","cityState":"Test, ME","ownerName":"QA Owner","conceptPreset":"full-service","ownerPin":"8492","tablesCount":4,"taxRateBps":825});
+        for field in ["restaurantName","cityState","ownerName"] {
+            let mut blank=body.clone(); blank[field]=json!("   ");
+            assert_eq!(test_request(&app,"POST","/v1/setup/complete",Some(blank),None).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (_, status)=test_request(&app,"GET","/v1/setup/status",None,None).await;
+        assert_eq!(status["data"]["setupCompleted"],false);
+        assert_eq!(status["data"]["demoCloudEnrollmentAvailable"],false);
+        let response=app.clone().oneshot(Request::builder().uri("/").body(Body::empty()).unwrap()).await.unwrap();
+        let html=String::from_utf8(axum::body::to_bytes(response.into_body(),usize::MAX).await.unwrap().to_vec()).unwrap();
+        for field in ["restaurantName","cityState","ownerName"] {
+            assert!(html.contains(&format!("id=\"{field}\" type=\"text\" required")));
+        }
+        assert!(!html.contains("type=\"checkbox\" checked"));
+        assert!(!html.contains("SAQ-A VERIFIED"));
+        assert!(!html.contains(">ONLINE</span>"));
+        assert!(html.contains("data-check-route=\"/pos/\""));
+        assert!(html.contains("validateVenue()"));
+        assert!(html.contains("CulinaryOS — Local Workstation Setup"));
+        assert!(!html.contains("\u{00e2}\u{20ac}"));
+        assert!(!html.contains("\u{00c2}\u{00b7}"));
+        assert_eq!(test_request(&app,"POST","/v1/setup/complete",Some(body),None).await.0,StatusCode::OK);
+        let (_, status)=test_request(&app,"GET","/v1/setup/status",None,None).await;
+        assert_eq!(status["data"]["setupCompleted"],true);
+        assert_eq!(status["data"]["cloudConnected"],false);
+        assert_eq!(status["data"]["activeOrderCount"],0);
+        assert_eq!(status["data"]["activeTicketCount"],0);
     }
 
     #[tokio::test]
@@ -6166,7 +6352,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(disp_update_res.status(), StatusCode::OK);
+            assert_eq!(disp_update_res.status(), StatusCode::UNAUTHORIZED);
 
             let disp_del_res = app
                 .clone()
@@ -6179,7 +6365,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(disp_del_res.status(), StatusCode::OK);
+            assert_eq!(disp_del_res.status(), StatusCode::UNAUTHORIZED);
 
             // 4. Reject webhook endpoint registration and replay
             let wh_ep_res = app
@@ -6256,10 +6442,10 @@ mod tests {
         assert!(!tab.is_open);
 
         let displays = guard.store.list_displays();
-        assert_eq!(displays.len(), 1);
+        assert!(!displays.is_empty());
         assert_eq!(displays[0].id, "disp-kds-1");
-        assert_eq!(displays[0].name, "Pastry & Cold Rail KDS");
-        assert_eq!(displays[0].screen_type, "pastry_kds");
+        assert_ne!(displays[0].name, "Pastry & Cold Rail KDS");
+        assert_ne!(displays[0].screen_type, "pastry_kds");
 
         let endpoints = guard.store.list_webhook_endpoints();
         assert!(endpoints.iter().all(|e| e.id != "wh-ep-custom-99"));
@@ -6288,7 +6474,7 @@ mod tests {
                     .method("POST")
                     .uri("/v1/setup/complete")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"restaurantName":"Synthetic","ownerPin":"8492","connectSaasDemo":false}"#))
+                    .body(Body::from(r#"{"restaurantName":"Synthetic","cityState":"Test, ME","ownerName":"Owner","conceptPreset":"full-service","ownerPin":"8492","connectSaasDemo":false}"#))
                     .unwrap(),
             ).await.unwrap();
             assert_eq!(response.status(), expected);
@@ -7093,7 +7279,7 @@ mod tests {
         assert_eq!(shell_res.status(), StatusCode::OK);
         let shell_bytes = axum::body::to_bytes(shell_res.into_body(), usize::MAX).await.unwrap();
         let shell_html = String::from_utf8(shell_bytes.to_vec()).unwrap();
-        assert!(shell_html.contains("Amber OS"));
+        assert!(shell_html.contains("CulinaryOS"));
         assert!(shell_html.contains("#090D16"));
         assert!(shell_html.contains("#F59E0B"));
         assert!(shell_html.contains("amber-rail"));
@@ -7173,7 +7359,8 @@ mod tests {
         )
         .await;
         assert_eq!(s_sess, StatusCode::OK);
-        assert_eq!(sess_res["data"]["pairingCode"], code);
+        assert!(sess_res["data"].get("pairingCode").is_none());
+        assert_eq!(sess_res["data"]["isPaired"], false);
 
         let (s_hb, _) = test_request(
             &app,
@@ -7193,8 +7380,8 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(s_proj, StatusCode::OK);
-        assert_eq!(proj_res["data"]["mode"], "kitchen");
+        assert_eq!(s_proj, StatusCode::UNAUTHORIZED);
+        assert!(proj_res["data"].is_null());
 
         // Menu-board projection carries grouped categories for direct + Cast receivers.
         let (s_menu, menu_res) = test_request(
