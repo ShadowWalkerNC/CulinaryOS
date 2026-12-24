@@ -1049,11 +1049,12 @@ async fn list_menu_items_native(State(svc): State<StandaloneService>) -> ApiRepl
     ok(StatusCode::OK, json!(rows))
 }
 
-async fn list_orders(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc
+async fn list_orders(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let rows: Vec<Value> = guard
         .store
         .list_orders()
@@ -1065,12 +1066,14 @@ async fn list_orders(State(svc): State<StandaloneService>) -> ApiReply {
 
 async fn get_order_by_id(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    let guard = svc
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let order = guard
         .store
         .get_order(&id)
@@ -1105,12 +1108,14 @@ struct CreateOrderBody {
 
 async fn create_order(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Json(body): Json<CreateOrderBody>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let tuples = body
         .items
         .into_iter()
@@ -1143,6 +1148,7 @@ struct AddLineItemBody {
 
 async fn add_order_line_item(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<AddLineItemBody>,
 ) -> ApiReply {
@@ -1150,6 +1156,7 @@ async fn add_order_line_item(
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let line = guard.store.add_line_item(
         &id,
         body.menu_item_id,
@@ -1208,12 +1215,14 @@ fn record_ticket_timestamp(guard: &mut InnerState, ticket_id: &str, now_iso: &st
 
 async fn send_order(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let site_id = guard.store.site_id();
     let tickets = guard.store.send_order_to_kitchen(&id)?;
     let now_iso = utc_now_iso8601();
@@ -1234,12 +1243,14 @@ struct StationQuery {
 
 async fn list_tickets(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Query(q): Query<StationQuery>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_kitchen_staff(&mut guard, &headers)?;
     let site_id = guard.store.site_id();
     let now_iso = utc_now_iso8601();
     let raw_tickets = guard.store.list_tickets(q.station.as_deref());
@@ -1255,12 +1266,14 @@ async fn list_tickets(
 
 async fn bump_ticket(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_kitchen_staff(&mut guard, &headers)?;
     let site_id = guard.store.site_id();
     let bumped = guard.store.bump_ticket(&id)?;
     let ts = guard
@@ -1271,7 +1284,7 @@ async fn bump_ticket(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CashSettleBody {
     operation_id: String,
     order_id: String,
@@ -1280,12 +1293,15 @@ struct CashSettleBody {
 
 async fn settle_cash(
     State(svc): State<StandaloneService>,
-    Json(body): Json<CashSettleBody>,
+    headers: HeaderMap,
+    body: Result<Json<CashSettleBody>, JsonRejection>,
 ) -> ApiReply {
+    let Json(body) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid explicit cash request"))?;
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let order =
         guard
             .store
@@ -1293,14 +1309,55 @@ async fn settle_cash(
     ok(StatusCode::OK, serialize_order_for_ui(&order))
 }
 
-fn require_payment_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+fn require_configured_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
     let staff = state.authenticate_bearer_session(headers)?;
-    if staff.role.is_management_or_supervisor()
-        || matches!(staff.role, StaffRole::Server | StaffRole::Bartender)
-    {
+    if !state.store.is_setup_completed() {
+        return Err(LocalStoreError::Forbidden("Complete workstation setup first").into());
+    }
+    // The authenticated local session belongs to this single configured site.
+    // A supplied tenant header is an assertion, never an alternate authority.
+    let mut tenants = headers.get_all("x-tenant-id").iter();
+    if let Some(value) = tenants.next() {
+        let site = value.to_str().ok().and_then(|v| v.parse::<Uuid>().ok());
+        if site != Some(state.store.site_id()) || tenants.next().is_some() {
+            return Err(LocalStoreError::Forbidden("Workstation site does not match").into());
+        }
+    }
+    Ok(staff)
+}
+
+fn require_payment_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    let staff = require_configured_staff(state, headers)?;
+    if staff.role.is_management_or_supervisor() || matches!(staff.role, StaffRole::Server | StaffRole::Bartender) {
         Ok(staff)
     } else {
-        Err(LocalStoreError::Forbidden("Payment authorization required").into())
+        Err(LocalStoreError::Forbidden("Order or payment authorization required").into())
+    }
+}
+
+fn require_kitchen_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    let staff = require_configured_staff(state, headers)?;
+    if staff.role.is_management_or_supervisor() || matches!(staff.role, StaffRole::Cook | StaffRole::Prep) {
+        Ok(staff)
+    } else {
+        Err(LocalStoreError::Forbidden("Kitchen authorization required").into())
+    }
+}
+
+fn require_management_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    let staff = require_configured_staff(state, headers)?;
+    if staff.role.is_management_or_supervisor() {
+        Ok(staff)
+    } else {
+        Err(LocalStoreError::Forbidden("Management authorization required").into())
+    }
+}
+
+fn require_explicit_native_cash(method: Option<&str>) -> Result<(), ApiError> {
+    if method.is_some_and(|value| value.trim().eq_ignore_ascii_case("cash")) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::NOT_IMPLEMENTED, "PAYMENT_METHOD_UNAVAILABLE", "Standalone checkout accepts explicit cash only".into()))
     }
 }
 
@@ -1431,12 +1488,14 @@ struct CloseDrawerBody {
 
 async fn close_drawer(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseDrawerBody>,
 ) -> ApiReply {
     // F-D4: drawer close seals money truth, so it requires the same
     // manager-or-owner PIN gate as the Z-report close.
     with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        require_payment_staff(guard, &headers)?;
         let drawer = guard.store.close_drawer(body.counted_cents)?;
         ok(StatusCode::OK, json!(drawer))
     }).await
@@ -2038,8 +2097,9 @@ fn format_z_report_payload(
     })
 }
 
-async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn get_z_report_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_management_staff(&mut guard, &headers)?;
     let report = guard.store.get_z_report();
     let status = if guard.store.is_drawer_closed() { "closed" } else { "open" };
     let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
@@ -2056,6 +2116,7 @@ struct CloseZReportBody {
 
 async fn close_z_report_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseZReportBody>,
 ) -> ApiReply {
@@ -2063,6 +2124,7 @@ async fn close_z_report_handler(
         return Err(LocalStoreError::InvalidInput("Counted cash must be non-negative").into());
     }
     with_verified_pin(&svc, client, &body.staff_id, PinRequirement::ManagerOrOwner, None, |guard, manager, _| {
+        require_payment_staff(guard, &headers)?;
         let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
         let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
         ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
@@ -2070,21 +2132,29 @@ async fn close_z_report_handler(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CheckoutBody {
+    #[serde(alias = "orderId")]
     order_id: String,
+    #[serde(alias = "amountCents", alias = "tenderedCents")]
     amount_cents: i64,
+    #[serde(alias = "method", alias = "paymentMethod")]
     payment_method: Option<String>,
+    #[serde(alias = "operationId", alias = "idempotency_key", alias = "idempotencyKey")]
+    operation_id: String,
 }
 
 async fn checkout_handler(
     State(svc): State<StandaloneService>,
-    Json(body): Json<CheckoutBody>,
+    headers: HeaderMap,
+    body: Result<Json<CheckoutBody>, JsonRejection>,
 ) -> ApiReply {
+    let Json(body) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid explicit cash request"))?;
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let method = body.payment_method.as_deref().unwrap_or("cash");
-    let op_id = format!("op-pay-{}", Uuid::new_v4().as_simple());
-    let order = guard.store.settle_cash_order(&op_id, &body.order_id, body.amount_cents)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": { "order": order, "status": "paid", "method": method } }))
+    require_payment_staff(&mut guard, &headers)?;
+    require_explicit_native_cash(body.payment_method.as_deref())?;
+    let order = guard.store.settle_cash_order(&body.operation_id, &body.order_id, body.amount_cents)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": { "order": order, "status": "paid", "method": "cash" } }))
 }
 
 async fn non_pilot_route() -> ApiReply {
@@ -2105,10 +2175,12 @@ struct CashCompBody {
 
 async fn cash_comp_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CashCompBody>,
 ) -> ApiReply {
     with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        require_payment_staff(guard, &headers)?;
         let order = guard.store.void_order(&body.order_id)?;
         ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
     }).await
@@ -2116,9 +2188,11 @@ async fn cash_comp_handler(
 
 async fn void_order_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_management_staff(&mut guard, &headers)?;
     let order = guard.store.void_order(&id)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": order }))
 }
@@ -2132,9 +2206,11 @@ struct DrawerMovementBody {
 
 async fn drawer_movement_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Json(body): Json<DrawerMovementBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_management_staff(&mut guard, &headers)?;
     let session = guard.store.drawer_movement(body.amount_cents)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": session, "reason": body.reason }))
 }
@@ -2157,9 +2233,11 @@ async fn verify_manager_pin_handler(
 
 async fn sync_deltas_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_payment_staff(&mut guard, &headers)?;
     let mut confirmed_ids = Vec::new();
     let mut failures = Vec::<Value>::new();
 
@@ -2183,23 +2261,23 @@ async fn sync_deltas_handler(
 
         if action == "finalize_payment" {
             let payload = delta.get("payload");
-            let method = payload
-                .and_then(|p| p.get("method").or_else(|| p.get("paymentMethod")).or_else(|| p.get("payment_method")))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if method != "cash" {
+            let methods: Vec<&Value> = ["method", "paymentMethod", "payment_method"].iter().filter_map(|key| payload.and_then(|p| p.get(*key))).collect();
+            if methods.len() != 1 || require_explicit_native_cash(methods[0].as_str()).is_err() {
                 failures.push(json!({
                     "id": delta_id,
                     "error": "Native offline finalize_payment only accepts cash"
                 }));
                 continue;
             }
-            let amount = payload
-                .and_then(|p| p.get("amount").or_else(|| p.get("total")))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
+            let amounts: Vec<&Value> = ["amount", "total"].iter().filter_map(|key| payload.and_then(|p| p.get(*key))).collect();
+            let Some(amount) = amounts.first().and_then(|v| v.as_i64()) else {
+                failures.push(json!({"id": delta_id, "error": "Explicit integer cash cents required"}));
+                continue;
+            };
+            if amounts.iter().any(|v| v.as_i64() != Some(amount)) {
+                failures.push(json!({"id": delta_id, "error": "Conflicting cash amounts"}));
+                continue;
+            }
             let op_id = format!("sync-{}", delta_id);
             if order_id.is_empty() {
                 failures.push(json!({ "id": delta_id, "error": "order_id is required" }));
@@ -2625,8 +2703,13 @@ async fn hardware_print_handler(
 
 async fn hardware_kick_drawer_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiReply {
+    {
+        let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+        require_payment_staff(&mut guard, &headers)?;
+    }
     let body = body.map_or(Value::Null, |Json(body)| body);
     let pin_byte = u8::from(body["pin"].as_u64() == Some(5));
     send_esc_pos(&svc, &body, vec![0x1b, 0x70, pin_byte, 0x19, 0xfa]).await
@@ -3060,9 +3143,11 @@ async fn post_86_native_handler(
 
 async fn hold_ticket_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_kitchen_staff(&mut guard, &headers)?;
     let ticket = guard.store.hold_ticket(&id)?;
     ok(
         StatusCode::OK,
@@ -3078,9 +3163,11 @@ async fn hold_ticket_native_handler(
 
 async fn fire_ticket_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_kitchen_staff(&mut guard, &headers)?;
     let ticket = guard.store.fire_ticket(&id)?;
     let fired_at = ticket.fired_at.clone().unwrap_or_else(utc_now_iso8601);
     ok(
@@ -3242,9 +3329,11 @@ async fn tips_export_csv_native_handler() -> Response {
 
 async fn void_order_item_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath((order_id, item_id)): AxumPath<(String, String)>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_management_staff(&mut guard, &headers)?;
     let order = guard.store.void_order_item(&order_id, &item_id)?;
     ok(
         StatusCode::OK,
@@ -3260,35 +3349,34 @@ async fn void_order_item_native_handler(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderPayBody {
+    #[serde(alias = "amountCents", alias = "tenderedCents")]
+    amount_cents: i64,
+    #[serde(alias = "method", alias = "paymentMethod")]
+    payment_method: Option<String>,
+    #[serde(alias = "operationId", alias = "idempotency_key", alias = "idempotencyKey")]
+    operation_id: String,
+}
+
 async fn pay_order_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
-    Json(body): Json<Value>,
+    body: Result<Json<OrderPayBody>, JsonRejection>,
 ) -> ApiReply {
+    let Json(body) = body.map_err(|_| LocalStoreError::InvalidInput("Invalid explicit cash request"))?;
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let amount = body
-        .get("amount_cents")
-        .or_else(|| body.get("amountCents"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            guard
-                .store
-                .get_order(&order_id)
-                .map(|o| o.total_cents)
-                .unwrap_or(2000)
-        });
-    let op_id = body
-        .get("idempotency_key")
-        .or_else(|| body.get("operationId"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("op-pay-{}", Uuid::new_v4().as_simple()));
-    let order = guard.store.settle_cash_order(&op_id, &order_id, amount)?;
+    require_payment_staff(&mut guard, &headers)?;
+    require_explicit_native_cash(body.payment_method.as_deref())?;
+    let order = guard.store.settle_cash_order(&body.operation_id, &order_id, body.amount_cents)?;
     ok(StatusCode::OK, serialize_order_for_ui(&order))
 }
 
 async fn fire_course_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiReply {
@@ -3302,14 +3390,12 @@ async fn fire_course_native_handler(
             ApiError::from(LocalStoreError::InvalidInput("courseNumber must be 2 or greater"))
         })? as u32,
     };
-    let fired_by = body
-        .get("serverName")
-        .or_else(|| body.get("server_name"))
-        .or_else(|| body.get("firedBy"))
-        .or_else(|| body.get("fired_by"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("server");
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let staff = require_configured_staff(&mut guard, &headers)?;
+    if !staff.role.is_management_or_supervisor() && !matches!(staff.role, StaffRole::Server | StaffRole::Bartender | StaffRole::Cook | StaffRole::Prep) {
+        return Err(LocalStoreError::Forbidden("Course firing authorization required").into());
+    }
+    let fired_by = staff.display_name.as_str();
     let fired = guard.store.fire_course(&order_id, course, fired_by)?;
     let fired_at = fired
         .iter()
@@ -3340,9 +3426,11 @@ async fn fire_course_native_handler(
 
 async fn get_drawer_by_id_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    require_management_staff(&mut guard, &headers)?;
     let z = guard.store.get_z_report();
     ok(
         StatusCode::OK,
@@ -5399,6 +5487,106 @@ mod tests {
         body["data"].clone()
     }
 
+    // Synthetic fixture for route authorization tests, not a production setup path.
+    fn route_fixture_owner(svc: &StandaloneService) -> String {
+        let mut guard = svc.inner.lock().unwrap();
+        if !guard.store.is_setup_completed() {
+            guard.store.configure_route_test_fixture().unwrap();
+        }
+        let staff = guard.store.list_staff().into_iter().find(|s| s.role == StaffRole::Owner).unwrap();
+        guard.issue_session(&staff).unwrap_or_else(|_| panic!("fixture session issuance failed"))
+    }
+
+    #[tokio::test]
+    async fn approved_headless_order_kds_and_cash_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic-authorization.db");
+        let site = Uuid::from_u128(89001);
+        let svc = StandaloneService::open(&path, site, String::new()).unwrap();
+        let app = svc.clone().router();
+        let bootstrap_owner = {
+            let mut guard = svc.inner.lock().unwrap();
+            let staff = guard.store.list_staff().into_iter().find(|s| s.role == StaffRole::Owner).unwrap();
+            guard.issue_session(&staff).unwrap_or_else(|_| panic!("fixture session issuance failed"))
+        };
+        let new_order = json!({"orderId":"qa-auth-order", "items":[{"menuItemId":"item-caesar","quantity":1}]});
+        let (status, _) = test_request(&app,"POST","/v1/orders",Some(new_order.clone()),Some(&bootstrap_owner)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let owner = route_fixture_owner(&svc);
+        let (server, cook) = {
+            let mut guard = svc.inner.lock().unwrap();
+            let s = guard.store.list_staff().into_iter().find(|s| s.role == StaffRole::Server).unwrap();
+            let c = guard.store.add_staff("Synthetic cook".into(),StaffRole::Cook,"942671".into(),false).unwrap();
+            (guard.issue_session(&s).unwrap_or_else(|_| panic!("fixture session issuance failed")), guard.issue_session(&c).unwrap_or_else(|_| panic!("fixture session issuance failed")))
+        };
+        for (token, expected) in [(None,StatusCode::UNAUTHORIZED),(Some(cook.as_str()),StatusCode::FORBIDDEN)] {
+            let (status,_) = test_request(&app,"POST","/v1/orders",Some(new_order.clone()),token).await;
+            assert_eq!(status,expected);
+        }
+        let (status, order) = test_request(&app,"POST","/v1/orders",Some(new_order),Some(&server)).await;
+        assert_eq!(status,StatusCode::CREATED);
+        let total = order["data"]["totalCents"].as_i64().unwrap();
+        let (status,_) = test_request(&app,"POST","/v1/orders/qa-auth-order/send",None,Some(&cook)).await;
+        assert_eq!(status,StatusCode::FORBIDDEN);
+        let (status,sent) = test_request(&app,"POST","/v1/orders/qa-auth-order/send",None,Some(&server)).await;
+        assert_eq!(status,StatusCode::OK);
+        let ticket = sent["data"]["tickets"][0]["id"].as_str().unwrap();
+        let bump = format!("/v1/kds/tickets/{ticket}/bump");
+        let (status,_) = test_request(&app,"GET","/v1/kds/tickets",None,Some(&server)).await;
+        assert_eq!(status,StatusCode::FORBIDDEN);
+        let (status,_) = test_request(&app,"GET","/v1/kds/tickets",None,Some(&cook)).await;
+        assert_eq!(status,StatusCode::OK);
+        let (status,_) = test_request(&app,"POST",&bump,None,Some(&server)).await;
+        assert_eq!(status,StatusCode::FORBIDDEN);
+        let (status,_) = test_request(&app,"POST",&bump,None,Some(&cook)).await;
+        assert_eq!(status,StatusCode::OK);
+        let wrong_site = app.clone().oneshot(Request::builder().method("GET").uri("/v1/orders")
+            .header(header::AUTHORIZATION,format!("Bearer {server}"))
+            .header("x-tenant-id",Uuid::from_u128(89002).to_string()).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(wrong_site.status(),StatusCode::FORBIDDEN);
+        let before = std::fs::read(&path).unwrap();
+        let cash = json!({"orderId":"qa-auth-order","amountCents":total,"method":"cash","operationId":"cash-qa-1"});
+        for (token,expected) in [(None,StatusCode::UNAUTHORIZED),(Some(cook.as_str()),StatusCode::FORBIDDEN)] {
+            let (status,_) = test_request(&app,"POST","/v1/payments/checkout",Some(cash.clone()),token).await;
+            assert_eq!(status,expected);
+        }
+        let wrong = app.clone().oneshot(Request::builder().method("POST").uri("/v1/payments/checkout")
+            .header(header::CONTENT_TYPE,"application/json").header(header::AUTHORIZATION,format!("Bearer {server}"))
+            .header("x-tenant-id",Uuid::from_u128(89002).to_string()).body(Body::from(cash.to_string())).unwrap()).await.unwrap();
+        assert_eq!(wrong.status(),StatusCode::FORBIDDEN);
+        for method in ["card","tap","qr",""] {
+            let body=json!({"orderId":"qa-auth-order","amountCents":total,"method":method,"operationId":"cash-qa-1"});
+            let (status,_) = test_request(&app,"POST","/v1/payments/checkout",Some(body),Some(&server)).await;
+            assert_eq!(status,StatusCode::NOT_IMPLEMENTED);
+            let body=json!({"amountCents":total,"method":method,"operationId":"cash-qa-1"});
+            let (status,_) = test_request(&app,"POST","/v1/orders/qa-auth-order/pay",Some(body),Some(&server)).await;
+            assert_eq!(status,StatusCode::NOT_IMPLEMENTED);
+        }
+        for body in [json!({"orderId":"qa-auth-order","amountCents":total,"method":"cash"}),json!({"orderId":"qa-auth-order","method":"cash","operationId":"cash-qa-1"}),json!({"orderId":"qa-auth-order","amountCents":total,"method":"cash","paymentMethod":"card","operationId":"cash-qa-1"})] {
+            let (status,_) = test_request(&app,"POST","/v1/payments/checkout",Some(body),Some(&server)).await;
+            assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (status,_) = test_request(&app,"POST","/v1/payments/cash",Some(json!({"orderId":"qa-auth-order","operationId":"cash-qa-1","tenderedCents":total})),None).await;
+        assert_eq!(status,StatusCode::UNAUTHORIZED);
+        let (status,_) = test_request(&app,"POST","/v1/pos/sync-deltas",Some(json!({"deltas":[]})),Some(&cook)).await;
+        assert_eq!(status,StatusCode::FORBIDDEN);
+        assert_eq!(before,std::fs::read(&path).unwrap(),"denied/invalid commands must not mutate financial state");
+        let (status,_) = test_request(&app,"POST","/v1/payments/checkout",Some(cash.clone()),Some(&server)).await;
+        assert_eq!(status,StatusCode::OK);
+        let after = std::fs::read(&path).unwrap();
+        let (status,_) = test_request(&app,"POST","/v1/payments/checkout",Some(cash),Some(&server)).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(after,std::fs::read(&path).unwrap(),"cash replay must not add a payment");
+        let (status,_) = test_request(&app,"POST","/v1/orders/qa-auth-order/pay",Some(json!({"amountCents":total+1,"method":"cash","operationId":"cash-qa-1"})),Some(&server)).await;
+        assert_eq!(status,StatusCode::CONFLICT);
+        assert_eq!(after,std::fs::read(&path).unwrap());
+        let (status,_) = test_request(&app,"GET","/v1/reports/z-report",None,Some(&server)).await;
+        assert_eq!(status,StatusCode::FORBIDDEN);
+        let (status,_) = test_request(&app,"GET","/v1/reports/z-report",None,Some(&owner)).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(svc.inner.lock().unwrap().store.get_z_report().cash_sales_cents,total);
+    }
+
     fn connect_bridge_fixture(svc: &StandaloneService, site_id: Uuid, expires_at: u64) {
         let mut state = svc.inner.lock().unwrap();
         let secret = state.saas_signing_secret.clone();
@@ -5506,6 +5694,7 @@ mod tests {
         let path = dir.path().join("menu.db");
         let site = Uuid::from_u128(777);
         let svc = StandaloneService::open(&path, site, "test-only-hmac-transition-secret".into()).unwrap();
+        let route_token = route_fixture_owner(&svc);
         let app = svc.clone().router();
         let owner = test_pin_session(&app, "1234").await;
         let token = owner["token"].as_str();
@@ -5547,7 +5736,7 @@ mod tests {
         let (status, response) = test_request(&app, "POST", "/v1/orders", Some(json!({
             "orderId": "offline-menu-test", "tableNumber": "T1",
             "items": [{"menuItemId": "item-margherita", "quantity": 1}]
-        })), None).await;
+        })), Some(&route_token)).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(response["data"]["items"][0]["unitPriceCents"], 1350);
         drop(app);
@@ -5601,6 +5790,7 @@ mod tests {
         svc.inner.lock().unwrap().store.update_settings(json!({
             "networkIp": addr.ip().to_string(), "networkPort": addr.port(),
         })).unwrap();
+        let route_token = route_fixture_owner(&svc);
         let app = svc.router();
 
         for (uri, body, expected) in [
@@ -5612,7 +5802,7 @@ mod tests {
                 "ip": addr.ip().to_string(), "port": addr.port(), "rawBase64": "G0BUZXN0Cg==",
             })), &b"\x1b@Test\n"[..]),
         ] {
-            let (status, body) = test_request(&app, "POST", uri, body, None).await;
+            let (status, body) = test_request(&app, "POST", uri, body, Some(&route_token)).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["data"]["status"], "sent");
             assert_eq!(body["data"]["transport"], "tcp");
@@ -5761,6 +5951,7 @@ mod tests {
         let site_id = Uuid::from_u128(999);
         let secret = "test-saas-bridge-signing-secret-key".to_string();
         let svc = StandaloneService::open(&dir.path().join("standalone.db"), site_id, secret.clone()).unwrap();
+        let route_token = route_fixture_owner(&svc);
         let app = svc.router();
 
         // 1. PIN login
@@ -5784,7 +5975,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/v1/orders")
+                    .uri("/v1/orders").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                     .header("content-type", "application/json")
                     .body(Body::from(
                         r#"{"orderId":"ord-500","tableNumber":"T4","items":[{"menuItemId":"item-margherita","quantity":2}]}"#,
@@ -5800,7 +5991,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("PATCH")
-                    .uri("/v1/orders/ord-500/send")
+                    .uri("/v1/orders/ord-500/send").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -5867,6 +6058,7 @@ mod tests {
 
         {
             let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
+            let route_token = route_fixture_owner(&svc);
             let app = svc.router();
 
             // 1. Create reservation, update its status, and cancel res-002
@@ -5919,7 +6111,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/orders")
+                        .uri("/v1/orders").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(
                             r#"{"orderId":"ord-void-1","tableNumber":"T7","items":[{"menuItemId":"item-margherita","quantity":1},{"menuItemId":"item-caesar","quantity":1}]}"#,
@@ -5935,7 +6127,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/orders/ord-void-1/items/item-caesar/void")
+                        .uri("/v1/orders/ord-void-1/items/item-caesar/void").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -6232,6 +6424,7 @@ mod tests {
 
         {
             let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
+            let route_token = route_fixture_owner(&svc);
             let app = svc.clone().router();
 
             // 1. Create order
@@ -6240,7 +6433,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/orders")
+                        .uri("/v1/orders").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(
                             r#"{"orderId":"ord-scn-1","tableNumber":"Quick Order","items":[{"menuItemId":"item-brussels","quantity":1,"unitPriceCents":1400,"seatNumber":1}]}"#,
@@ -6257,7 +6450,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("PATCH")
-                        .uri("/v1/orders/ord-scn-1/send")
+                        .uri("/v1/orders/ord-scn-1/send").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -6298,7 +6491,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/pos/sync-deltas")
+                        .uri("/v1/pos/sync-deltas").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(serde_json::to_vec(&delta_body).unwrap()))
                         .unwrap(),
@@ -6317,7 +6510,7 @@ mod tests {
             assert!(!confirmed.iter().any(|id| id == "delta-unsupported"));
 
             let conflicting_replay = app.clone().oneshot(
-                Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                Request::builder().method("POST").uri("/v1/pos/sync-deltas").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                     .header("content-type", "application/json")
                     .body(Body::from(json!({"deltas": [{"id": delta_id, "order_id": "another-order",
                         "action": "finalize_payment", "payload": {"method": "cash", "amount": 2000}}]}).to_string()))
@@ -6343,7 +6536,7 @@ mod tests {
                 ("comp-operation", "comp", false),
             ] {
                 let response = app.clone().oneshot(
-                    Request::builder().method("POST").uri("/v1/pos/sync-deltas")
+                    Request::builder().method("POST").uri("/v1/pos/sync-deltas").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(json!({"deltas": [{"id": id, "order_id": "ord-scn-1",
                             "action": "finalize_payment", "payload": {"method": method, "amount": 2000}}]}).to_string()))
@@ -6360,7 +6553,7 @@ mod tests {
                 (json!({"managerPin": "1234"}), StatusCode::UNPROCESSABLE_ENTITY),
             ] {
                 let response = app.clone().oneshot(
-                    Request::builder().method("POST").uri("/v1/reports/z-report/close")
+                    Request::builder().method("POST").uri("/v1/reports/z-report/close").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(body.to_string())).unwrap(),
                 ).await.unwrap();
@@ -6374,7 +6567,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/reports/z-report/close")
+                        .uri("/v1/reports/z-report/close").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"managerPin":"","actualCashCountedCents":20000}"#))
                         .unwrap(),
@@ -6389,7 +6582,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/reports/z-report/close")
+                        .uri("/v1/reports/z-report/close").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"managerPin":"5678","actualCashCountedCents":20000}"#))
                         .unwrap(),
@@ -6404,7 +6597,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/reports/z-report/close")
+                        .uri("/v1/reports/z-report/close").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
                         .unwrap(),
@@ -6425,7 +6618,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .method("POST")
-                        .uri("/v1/reports/z-report/close")
+                        .uri("/v1/reports/z-report/close").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
                         .unwrap(),
@@ -6440,12 +6633,13 @@ mod tests {
 
         // 7. Restart persistence check
         let reopened = StandaloneService::open(&db_path, site_id, secret).unwrap();
+        let route_token = route_fixture_owner(&reopened);
         let app2 = reopened.router();
         let read_res = app2
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri("/v1/reports/z-report")
+                    .uri("/v1/reports/z-report").header(header::AUTHORIZATION, format!("Bearer {route_token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -6609,6 +6803,7 @@ mod tests {
             guard.store.add_staff("Line Cook".into(), StaffRole::Cook, "8282".into(), false).unwrap();
             guard.store.add_staff("Dining Server".into(), StaffRole::Server, "7373".into(), false).unwrap();
         }
+        let route_token = route_fixture_owner(&svc);
         let app = svc.clone().router();
 
         let (_, cook_login) = test_request(&app, "POST", "/v1/auth/pin-login", Some(json!({ "pin": "8282" })), None).await;
@@ -6628,13 +6823,11 @@ mod tests {
                     { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 },
                     { "menuItemId": "item-ribeye", "quantity": 1, "seat": 2, "course": 1 }
                 ]
-            })),
-            None,
-        )
+            })), Some(&route_token))
         .await;
         assert_eq!(create_status, StatusCode::CREATED);
         let ord1_total = ord1["data"]["totalCents"].as_i64().unwrap();
-        let (send_status, _) = test_request(&app, "POST", "/v1/orders/ord-split-http-1/send", None, None).await;
+        let (send_status, _) = test_request(&app, "POST", "/v1/orders/ord-split-http-1/send", None, Some(&route_token)).await;
         assert_eq!(send_status, StatusCode::OK);
 
         // Auth checks: 401 unauthenticated, 403 Cook, 200 Server.
@@ -6750,9 +6943,7 @@ mod tests {
             &app,
             "POST",
             "/v1/reports/z-report/close",
-            Some(json!({ "managerPin": "1234", "actualCashCountedCents": 20000 + seat1_total })),
-            None,
-        )
+            Some(json!({ "managerPin": "1234", "actualCashCountedCents": 20000 + seat1_total })), Some(&route_token))
         .await;
         assert_eq!(s_close_early, StatusCode::CONFLICT);
 
@@ -6786,11 +6977,9 @@ mod tests {
                     { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 },
                     { "menuItemId": "item-ribeye", "quantity": 1, "seat": 2, "course": 1 }
                 ]
-            })),
-            None,
-        )
+            })), Some(&route_token))
         .await;
-        test_request(&app, "POST", "/v1/orders/ord-split-http-2/send", None, None).await;
+        test_request(&app, "POST", "/v1/orders/ord-split-http-2/send", None, Some(&route_token)).await;
         let (_, prog2) = test_request(&app, "GET", "/v1/orders/ord-split-http-2/seat-split", None, Some(&server_token)).await;
         let rev2 = prog2["data"]["plan"]["orderRevision"].as_str().unwrap().to_string();
         let ord2_seat1 = prog2["data"]["plan"]["seats"][0]["totalCents"].as_i64().unwrap();
@@ -6859,9 +7048,7 @@ mod tests {
             &app,
             "POST",
             "/v1/reports/z-report/close",
-            Some(json!({ "managerPin": "1234", "actualCashCountedCents": expected_cash })),
-            None,
-        )
+            Some(json!({ "managerPin": "1234", "actualCashCountedCents": expected_cash })), Some(&route_token))
         .await;
         assert_eq!(s_zclose, StatusCode::OK);
         assert_eq!(z_res["data"]["status"], "closed");
@@ -6896,6 +7083,7 @@ mod tests {
         )
         .await;
         assert_eq!(s_setup, StatusCode::OK);
+        let route_token = route_fixture_owner(&svc);
 
         let shell_res = app
             .clone()
@@ -6930,9 +7118,7 @@ mod tests {
                 "orderId": "ord-amber-kds-1",
                 "tableNumber": "T3",
                 "items": [{ "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 1 }]
-            })),
-            None,
-        )
+            })), Some(&route_token))
         .await;
         assert_eq!(s_ord, StatusCode::CREATED);
         let order = &order_res["data"];
@@ -6940,9 +7126,9 @@ mod tests {
         assert_eq!(order["pricingSource"], "standalone");
         assert_eq!(order["taxCents"], (subtotal * 750 + 5000) / 10_000);
         assert_eq!(order["totalCents"], subtotal + (subtotal * 750 + 5000) / 10_000);
-        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-amber-kds-1/send", None, None).await;
+        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-amber-kds-1/send", None, Some(&route_token)).await;
         assert_eq!(s_send, StatusCode::OK);
-        let (s_tix, tix_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let (s_tix, tix_res) = test_request(&app, "GET", "/v1/kds/tickets", None, Some(&route_token)).await;
         assert_eq!(s_tix, StatusCode::OK);
         let tickets = tix_res["data"].as_array().unwrap();
         assert!(!tickets.is_empty());
@@ -6956,9 +7142,7 @@ mod tests {
             &app,
             "POST",
             &format!("/v1/kds/tickets/{first_id}/bump"),
-            None,
-            None,
-        )
+            None, Some(&route_token))
         .await;
         assert_eq!(s_bump, StatusCode::OK);
         assert!(!svc.inner.lock().unwrap().ticket_timestamps.contains_key(&first_id));
@@ -7047,6 +7231,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("fire-course-test.db");
         let svc = StandaloneService::open(&db_path, Uuid::from_u128(4242), "test-secret".into()).unwrap();
+        let route_token = route_fixture_owner(&svc);
+        let route_actor = svc.inner.lock().unwrap().store.list_staff().into_iter().find(|s| s.role == StaffRole::Owner).unwrap().display_name;
         let app = svc.clone().router();
 
         let (s_create, _) = test_request(
@@ -7061,13 +7247,11 @@ mod tests {
                     { "menuItemId": "item-margherita", "quantity": 1, "seat": 1, "course": 2 },
                     { "menuItemId": "item-tiramisu", "quantity": 1, "seat": 1, "course": 3 }
                 ]
-            })),
-            None,
-        )
+            })), Some(&route_token))
         .await;
         assert_eq!(s_create, StatusCode::CREATED);
 
-        let (s_send, send_res) = test_request(&app, "PATCH", "/v1/orders/ord-fire-http/send", None, None).await;
+        let (s_send, send_res) = test_request(&app, "PATCH", "/v1/orders/ord-fire-http/send", None, Some(&route_token)).await;
         assert_eq!(s_send, StatusCode::OK);
         let sent = send_res["data"]["tickets"].as_array().unwrap();
         assert_eq!(sent.len(), 3);
@@ -7079,9 +7263,7 @@ mod tests {
             &app,
             "PATCH",
             "/v1/kds/tickets/ord-fire-http/fire-course",
-            Some(json!({ "courseNumber": 2, "serverName": "ana" })),
-            None,
-        )
+            Some(json!({ "courseNumber": 2, "serverName": "ana" })), Some(&route_token))
         .await;
         assert_eq!(s_fire2, StatusCode::OK);
         assert_eq!(fire2["data"]["orderId"], "ord-fire-http");
@@ -7089,7 +7271,7 @@ mod tests {
         assert_eq!(fire2["data"]["courseFired"], 2);
         assert_eq!(fire2["data"]["firedTickets"], 1);
         assert_eq!(fire2["data"]["firedCount"], 1);
-        assert_eq!(fire2["data"]["firedBy"], "ana");
+        assert_eq!(fire2["data"]["firedBy"], route_actor.as_str());
         assert!(fire2["data"]["firedAt"].is_string());
 
         // CLI path: POST /v1/orders/:id/fire-course with snake_case keys.
@@ -7097,16 +7279,14 @@ mod tests {
             &app,
             "POST",
             "/v1/orders/ord-fire-http/fire-course",
-            Some(json!({ "course_number": 3 })),
-            None,
-        )
+            Some(json!({ "course_number": 3 })), Some(&route_token))
         .await;
         assert_eq!(s_fire3, StatusCode::OK);
         assert_eq!(fire3["data"]["course_number"], 3);
         assert_eq!(fire3["data"]["firedTickets"], 1);
-        assert_eq!(fire3["data"]["fired_by"], "server");
+        assert_eq!(fire3["data"]["fired_by"], route_actor.as_str());
 
-        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, Some(&route_token)).await;
         let listed = list_res["data"].as_array().unwrap();
         assert_eq!(listed.len(), 3);
         assert!(listed.iter().all(|t| t["course_hold_status"] == "fired"));
@@ -7117,9 +7297,7 @@ mod tests {
             &app,
             "PATCH",
             "/v1/kds/tickets/ord-fire-http/fire-course",
-            Some(json!({ "courseNumber": 2 })),
-            None,
-        )
+            Some(json!({ "courseNumber": 2 })), Some(&route_token))
         .await;
         assert_eq!(s_refire, StatusCode::NOT_FOUND);
 
@@ -7130,7 +7308,7 @@ mod tests {
             ("PATCH", "/v1/kds/tickets/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
             ("POST", "/v1/orders/ord-nope/fire-course", json!({ "courseNumber": 2 }), StatusCode::NOT_FOUND),
         ] {
-            let (status, _) = test_request(&app, method, uri, Some(body), None).await;
+            let (status, _) = test_request(&app, method, uri, Some(body), Some(&route_token)).await;
             assert_eq!(status, expected, "unexpected status for {method} {uri}");
         }
     }
@@ -7140,6 +7318,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("hold-fire-test.db");
         let svc = StandaloneService::open(&db_path, Uuid::from_u128(4343), "test-secret".into()).unwrap();
+        let route_token = route_fixture_owner(&svc);
         let app = svc.clone().router();
 
         let (s_create, _) = test_request(
@@ -7150,15 +7329,13 @@ mod tests {
                 "orderId": "ord-hold-http",
                 "tableNumber": "T3",
                 "items": [{ "menuItemId": "item-caesar", "quantity": 1, "seat": 1, "course": 1 }]
-            })),
-            None,
-        )
+            })), Some(&route_token))
         .await;
         assert_eq!(s_create, StatusCode::CREATED);
-        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-hold-http/send", None, None).await;
+        let (s_send, _) = test_request(&app, "POST", "/v1/orders/ord-hold-http/send", None, Some(&route_token)).await;
         assert_eq!(s_send, StatusCode::OK);
 
-        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let (_, list_res) = test_request(&app, "GET", "/v1/kds/tickets", None, Some(&route_token)).await;
         let ticket_id = list_res["data"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(list_res["data"][0]["course_hold_status"], "fired");
 
@@ -7166,15 +7343,13 @@ mod tests {
             &app,
             "PATCH",
             &format!("/v1/kds/tickets/{ticket_id}/hold"),
-            None,
-            None,
-        )
+            None, Some(&route_token))
         .await;
         assert_eq!(s_hold, StatusCode::OK);
         assert_eq!(hold_res["data"]["status"], "queued");
         assert_eq!(hold_res["data"]["course_hold_status"], "held");
 
-        let (_, relist) = test_request(&app, "GET", "/v1/kds/tickets", None, None).await;
+        let (_, relist) = test_request(&app, "GET", "/v1/kds/tickets", None, Some(&route_token)).await;
         assert_eq!(relist["data"][0]["course_hold_status"], "held");
         assert_eq!(relist["data"][0]["status"], "queued");
 
@@ -7182,9 +7357,7 @@ mod tests {
             &app,
             "PATCH",
             &format!("/v1/kds/tickets/{ticket_id}/fire"),
-            None,
-            None,
-        )
+            None, Some(&route_token))
         .await;
         assert_eq!(s_fire, StatusCode::OK);
         assert_eq!(fire_res["data"]["status"], "fired");
@@ -7197,7 +7370,7 @@ mod tests {
                 "PATCH",
                 &format!("/v1/kds/tickets/tkt-nope/{action}"),
                 None,
-                None,
+                Some(&route_token),
             )
             .await;
             assert_eq!(status, StatusCode::NOT_FOUND);

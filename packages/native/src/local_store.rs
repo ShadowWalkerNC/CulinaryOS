@@ -626,6 +626,8 @@ pub struct StoreState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cash_operation_orders: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cash_operation_tendered_cents: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_split_plans: BTreeMap<String, SeatSplitPlan>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_cash_receipts: BTreeMap<String, SeatCashReceipt>,
@@ -886,6 +888,7 @@ impl LocalStore {
             },
             applied_operations: BTreeSet::new(),
             cash_operation_orders: BTreeMap::new(),
+            cash_operation_tendered_cents: BTreeMap::new(),
             seat_split_plans: BTreeMap::new(),
             seat_cash_receipts: BTreeMap::new(),
             seat_split_cancellations: BTreeMap::new(),
@@ -1924,10 +1927,11 @@ impl LocalStore {
                 .get(operation_id)
                 .map(String::as_str);
             if original_order != Some(order_id) {
-                // A drained legacy event leaves no evidence of which order was paid.
-                return Err(LocalStoreError::Conflict(
-                    "Cash operation cannot be replayed for this order",
-                ));
+                return Err(LocalStoreError::Conflict("Cash operation cannot be replayed for this order"));
+            }
+            if self.state.cash_operation_tendered_cents.get(operation_id).copied() != Some(tendered_cents) {
+                // Older entries have no exact tender proof. Do not silently accept a changed or unknown retry.
+                return Err(LocalStoreError::Conflict("Cash operation does not match original tender"));
             }
             return self
                 .state
@@ -1944,10 +1948,10 @@ impl LocalStore {
             .orders
             .get_mut(order_id)
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        if order.status == OrderStatus::Paid {
-            return Err(LocalStoreError::Conflict("Order is already paid"));
+        if matches!(order.status, OrderStatus::Paid | OrderStatus::Voided) {
+            return Err(LocalStoreError::Conflict("Order is already paid or voided"));
         }
-        if tendered_cents < order.total_cents {
+        if tendered_cents < 0 || tendered_cents < order.total_cents {
             return Err(LocalStoreError::InvalidInput(
                 "Tendered cash cents is less than authoritative order total",
             ));
@@ -1966,6 +1970,7 @@ impl LocalStore {
         self.state
             .cash_operation_orders
             .insert(operation_id.to_string(), order_id.to_string());
+        self.state.cash_operation_tendered_cents.insert(operation_id.to_string(), tendered_cents);
         self.state.sync_outbox.push(serde_json::json!({
             "type": "payment.cash.settled",
             "operationId": operation_id,
@@ -1977,6 +1982,7 @@ impl LocalStore {
             self.state.drawer.cash_sales_cents = previous_cash_sales;
             self.state.applied_operations.remove(operation_id);
             self.state.cash_operation_orders.remove(operation_id);
+            self.state.cash_operation_tendered_cents.remove(operation_id);
             self.state.sync_outbox.pop();
             return Err(error);
         }
@@ -2036,6 +2042,12 @@ impl LocalStore {
 
     pub fn is_setup_completed(&self) -> bool {
         self.state.setup_completed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn configure_route_test_fixture(&mut self) -> Result<(), LocalStoreError> {
+        self.state.setup_completed = true;
+        self.save()
     }
 
     pub fn restaurant_name(&self) -> &str {
@@ -3070,8 +3082,16 @@ impl LocalStore {
     }
 
     pub fn drawer_movement(&mut self, amount_cents: i64) -> Result<CashDrawerSession, LocalStoreError> {
-        self.state.drawer.cash_sales_cents += amount_cents;
-        self.save()?;
+        if self.state.drawer.closed {
+            return Err(LocalStoreError::Conflict("Drawer is closed"));
+        }
+        let before = self.state.drawer.cash_sales_cents;
+        self.state.drawer.cash_sales_cents = before.checked_add(amount_cents)
+            .ok_or(LocalStoreError::InvalidInput("Drawer movement exceeds supported range"))?;
+        if let Err(error) = self.save() {
+            self.state.drawer.cash_sales_cents = before;
+            return Err(error);
+        }
         Ok(self.state.drawer.clone())
     }
 
@@ -4005,6 +4025,7 @@ mod tests {
             .settle_cash_order("op-cash-1", "ord-100", 6000)
             .unwrap();
         assert_eq!(replay.paid_cents, 5413);
+        assert!(matches!(store.settle_cash_order("op-cash-1", "ord-100", 6001), Err(LocalStoreError::Conflict(_))));
 
         // Simulate upgrading a store that recorded cash only in the outbox.
         store.state.cash_operation_orders.clear();
