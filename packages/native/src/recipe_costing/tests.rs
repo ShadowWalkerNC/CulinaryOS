@@ -75,6 +75,73 @@ fn nested_portion_and_daily() {
 }
 
 #[test]
+fn menu_budget_is_not_a_quote_or_approval() {
+    let mut v = vector();
+    v["scenario"] = json!({"menuPriceCents": 1599});
+    v["book"]["packs"][0]["priceCents"] = Value::Null;
+    v["book"]["packs"][0]["quantity"] = Value::Null;
+    let result = run(&v).unwrap();
+    let s = &result["scenario"];
+    assert_eq!(s["foodBudgetCents"], 479);
+    assert_eq!(s["menuPriceCents"], 1599);
+    assert!(s["withinFoodTarget"].is_null());
+    assert!(s["suggestedPriceCents"].is_null());
+    assert!(s["dailyAfterFixedCents"].is_null());
+    assert!(result["portion"]["foodCents"].is_null());
+    assert_eq!(
+        result["batches"][0]["issues"],
+        json!(["raw: brisket missing pack price, pack quantity"])
+    );
+    v["book"]["recipes"][0]["lines"][0]["basis"] = json!("EP");
+    assert!(run(&v).unwrap()["batches"][0]["issues"][0]
+        .as_str()
+        .unwrap()
+        .contains("usable yield"));
+    v["approved"] = json!(true);
+    assert!(run(&v).is_err());
+}
+
+#[test]
+fn incomplete_book_does_not_bypass_price_validation() {
+    for (key, value) in [
+        ("menuPriceCents", -1i64),
+        ("fixedPerDayCents", -1),
+        ("profitPerDayCents", -1),
+        ("volume", 0),
+        ("feeBps", 10000),
+        ("menuPriceCents", 9_007_199_254_740_992),
+    ] {
+        let mut v = vector();
+        v["book"]["packs"][0]["priceCents"] = Value::Null;
+        v["scenario"] = json!({(key): value});
+        assert!(run(&v).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn menu_target_uses_fractional_cost_before_rounding() {
+    let mut v = vector();
+    // Half of a 5-cent batch is 2.5 cents. At 30% the minimum menu price is 9 cents.
+    v["book"]["packs"][0]["priceCents"] = json!(5);
+    for (menu, within) in [(8, false), (9, true)] {
+        v["scenario"]["menuPriceCents"] = json!(menu);
+        let result = run(&v).unwrap();
+        assert_eq!(result["portion"]["targetPriceCents"], 9);
+        assert_eq!(result["scenario"]["foodTargetCents"], 9);
+        assert_eq!(result["scenario"]["withinFoodTarget"], within);
+    }
+    v["scenario"]["menuPriceCents"] = json!(0);
+    assert!(run(&v).unwrap()["scenario"]["withinFoodTarget"].is_null());
+    v["scenario"] = json!({"menuPriceCents":10});
+    v["targetBps"] = json!(2500);
+    v["book"]["packs"][1]["priceCents"] = Value::Null;
+    let s = &run(&v).unwrap()["scenario"];
+    assert_eq!(s["foodBudgetCents"], 2);
+    assert_eq!(s["withinFoodTarget"], true);
+    assert!(s["suggestedPriceCents"].is_null());
+}
+
+#[test]
 fn pack_ratios_and_yield() {
     let mut v = vector();
     for (size, unit, used, expected) in [(0.25, "oz", 8.0, 960), (0.25, "lb", 0.5, 60)] {

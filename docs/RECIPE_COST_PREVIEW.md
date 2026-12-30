@@ -30,7 +30,20 @@ The complete tool schema is in [recipe-preview.ts](../mcp/src/recipe-preview.ts)
 - Require explicit provenance of proposed, observed or verified. This is caller-supplied evidence for preview only. IDs are local references with up to 80 ASCII letters, digits, periods, underscores or hyphens. One selected offer per ingredient. Component IDs must resolve in an acyclic graph.
 - AP uses purchased size directly. EP and as-served require a usable yield fraction greater than zero and at most one. A component uses its declared batch output. Unresolved costs stay null, with issues attached to the batch. Missing output prevents portioning. Missing packaging leaves independently known food cost available. Invalid conversions never use assumed density.
 - Serving requires positive quantity and unit. The target defaults to 3000 basis points. Checked ratios carry fractional cents across components. Displayed cents round at the end and target prices round upward. Line displays may differ by a cent from the rounded batch total.
-- For the solo daily calculation supply `fixedPerDayCents`, `feeBps`, `volume`, optional `profitPerDayCents` and optional `menuPriceCents` under `scenario`. It uses rounded serving amounts, separates the food target from the all-cost floor, and returns the higher price. Missing required inputs leave scenario results null.
+- For the solo daily calculation supply `fixedPerDayCents`, `feeBps`, `volume`, optional `profitPerDayCents` and optional `menuPriceCents` under `scenario`. The all-cost floor uses rounded serving amounts. The food target uses the same unrounded ingredient cost as the portion calculation. The suggested price is the higher of the two. Missing required inputs leave daily results null. Invalid supplied values fail validation even in an incomplete book.
+- For a menu-only price check, add `scenario.menuPriceCents` to the same preview request. The response echoes that price and reports `foodBudgetCents`, the largest whole-cent food budget within the target. It excludes packaging. `withinFoodTarget` compares the exact food cost against the target and remains null for missing food cost or a zero menu price. A budget alone cannot establish profitability or approval.
+
+## R05b release checklist
+
+| Gate | Evidence and next check | State |
+| --- | --- | --- |
+| Authenticated preview | PR #39 at `86b0949` passed CI and bridge sync. Local standalone and PostgreSQL checks covered PIN login, replay, site mismatch, revocation, expiry and role changes. | Passed for that preview revision |
+| Price review | Check a menu price with incomplete offers, a zero price, a fractional-cent boundary and a rejected invalid scenario. Repeat on the rebuilt authenticated server when the release slot opens. | Local follow-up, outside PR #39 |
+| Supplier evidence | Reconcile a current selected purchase offer per tenant and SKU with supplier, evidence reference, date, pack price, quantity and unit. Distinguish explicit free items from missing quotes. Exclude retail proxies and test rows. Verify EP yields, measured outputs, cross-unit conversions and optional decisions. | Blocked pending evidence |
+| Stored approval | Native migrations 001–009 contain recipe references but no authoritative recipe revision or selected-offer records. Caller-supplied provenance is insufficient. Review schema and isolation before enabling writes. | Blocked pending storage review |
+| Installed operation | Verify the exact package on the target device and record the operator result in the [acceptance checklist](acceptance/RELEASE_BETA_OPERATOR_CHECKLIST.md). | Not run |
+
+Approval must bind a current authorized actor and site to an immutable version of the entire selected recipe, component revisions, yield measurements, offers and separately costed packaging. Resolve those records and calculate the snapshot in one transaction. Reject a stale version, changed offer, missing evidence, wrong site or delegated preview credential. Verify forced RLS, idempotent retries and the unchanged approved snapshot after a later quote change or restart. Keep approval outside the preview endpoint.
 
 ## Bounds and verification
 
