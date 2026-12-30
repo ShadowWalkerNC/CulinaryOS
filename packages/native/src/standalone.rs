@@ -6024,6 +6024,46 @@ mod tests {
             assert_eq!(route("convert", Uuid::new_v4(), key, request()).await.unwrap().status(), StatusCode::FORBIDDEN);
             assert_eq!(route("convert", site, key, request()).await.unwrap().status(), StatusCode::OK);
         }
+
+        // A menu price sets a budget even without a quote. Preview never approves a book.
+        let mut preview = json!({
+            "schemaVersion": 1, "recipeId": "batch", "serving": {"quantity": 1, "unit": "each"},
+            "scenario": {"menuPriceCents": 999},
+            "book": {
+                "packs": [{"id":"p","ingredientId":"i","selected":true,"priceCents":null,
+                    "quantity":1,"unit":"lb","provenance":"proposed"}],
+                "recipes": [{"id":"batch","provenance":"verified",
+                    "output":{"quantity":2,"unit":"each","provenance":"verified"},
+                    "lines":[{"key":"raw","kind":"ingredient","refId":"i","quantity":16,"unit":"oz","basis":"AP"}]}]
+            }
+        });
+        let cost = |tenant, key: &str, input: &Value| {
+            route("cost-preview", tenant, key, Body::from(input.to_string()))
+        };
+        assert_eq!(cost(Uuid::new_v4(), delegated, &preview).await.unwrap().status(), StatusCode::FORBIDDEN);
+        for key in [token, delegated] {
+            let response = cost(site, key, &preview).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            let scenario = &result["data"]["scenario"];
+            assert_eq!(scenario["foodBudgetCents"], 299);
+            assert_eq!(scenario.get("withinFoodTarget"), Some(&Value::Null));
+            assert_eq!(scenario.get("suggestedPriceCents"), Some(&Value::Null));
+            assert_eq!(result["data"]["batches"][0]["issues"], json!(["raw: i missing pack price"]));
+        }
+        preview["scenario"]["menuPriceCents"] = json!(-1);
+        assert_eq!(cost(site, delegated, &preview).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        preview["scenario"]["menuPriceCents"] = json!(999);
+        preview["book"]["packs"][0]["priceCents"] = json!(600);
+        let priced = cost(site, delegated, &preview).await.unwrap();
+        assert_eq!(priced.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(priced.into_body(), 4096).await.unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["data"]["portion"]["provenance"], "proposed");
+        assert_eq!(result["data"]["scenario"]["withinFoodTarget"], false);
+        preview["approved"] = json!(true);
+        assert_eq!(cost(site, token, &preview).await.unwrap().status(), StatusCode::BAD_REQUEST);
         assert_eq!(fs::read(&path).unwrap(), before);
         svc.inner.lock().unwrap().sessions.get_mut(&sha256_hex(token)).unwrap().expires_at = Instant::now();
         for key in [delegated, token] {

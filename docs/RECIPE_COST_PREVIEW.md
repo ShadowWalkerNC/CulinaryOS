@@ -38,10 +38,12 @@ The complete tool schema is in [recipe-preview.ts](../mcp/src/recipe-preview.ts)
 | Gate | Evidence and next check | State |
 | --- | --- | --- |
 | Authenticated preview | PR #39 at `86b0949` passed CI and bridge sync. Local standalone and PostgreSQL checks covered PIN login, replay, site mismatch, revocation, expiry and role changes. | Passed for that preview revision |
-| Price review | Check a menu price with incomplete offers, a zero price, a fractional-cent boundary and a rejected invalid scenario. Repeat on the rebuilt authenticated server when the release slot opens. | Local follow-up, outside PR #39 |
+| Price review | Exercise incomplete offers, zero prices and fractional-cent boundaries. The standalone router regression checks both staff and scoped credentials, provisional provenance, invalid prices, rejection of an approval flag and unchanged storage. Repeat on the packaged workstation when the release slot opens. | Source tests only |
 | Supplier evidence | Reconcile a current selected purchase offer per tenant and SKU with supplier, evidence reference, date, pack price, quantity and unit. Distinguish explicit free items from missing quotes. Exclude retail proxies and test rows. Verify EP yields, measured outputs, cross-unit conversions and optional decisions. | Blocked pending evidence |
 | Stored approval | Native migrations 001–009 contain recipe references but no authoritative recipe revision or selected-offer records. Caller-supplied provenance is insufficient. Review schema and isolation before enabling writes. | Blocked pending storage review |
 | Installed operation | Verify the exact package on the target device and record the operator result in the [acceptance checklist](acceptance/RELEASE_BETA_OPERATOR_CHECKLIST.md). | Not run |
+
+Dated benchmarks are provisional. Keep their date and source with the private evidence and use proposed or observed provenance in previews. A positive target comparison does not authorize production use. Require verified supplier quotes and measured usable yields before approval.
 
 Approval must bind a current authorized actor and site to an immutable version of the entire selected recipe, component revisions, yield measurements, offers and separately costed packaging. Resolve those records and calculate the snapshot in one transaction. Reject a stale version, changed offer, missing evidence, wrong site or delegated preview credential. Verify forced RLS, idempotent retries and the unchanged approved snapshot after a later quote change or restart. Keep approval outside the preview endpoint.
 
