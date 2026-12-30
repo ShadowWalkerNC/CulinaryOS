@@ -221,6 +221,30 @@ fn cents(a: Option<Ratio>) -> Result<Option<i64>> {
 }
 
 impl Pack {
+    fn missing_inputs(&self, line: &Line) -> String {
+        let mut fields = Vec::new();
+        if self.price_cents.is_none() {
+            fields.push("pack price");
+        }
+        if self.quantity.is_none() {
+            fields.push("pack quantity");
+        }
+        if self.unit.is_empty() {
+            fields.push("pack unit");
+        }
+        if line.quantity.is_none() {
+            fields.push("line quantity");
+        }
+        match line.basis {
+            None => fields.push("AP/EP basis"),
+            Some(Basis::EP | Basis::AsServed) if self.yield_decimal.is_none() => {
+                fields.push("usable yield")
+            }
+            _ => {}
+        }
+        format!("{} missing {}", self.ingredient_id, fields.join(", "))
+    }
+
     fn cost(&self, line: &Line) -> Result<Option<Ratio>> {
         let (Some(q), Some(price), Some(size)) = (
             line.quantity.as_ref(),
@@ -334,13 +358,13 @@ impl<'a> Batch<'a> {
             }
             if food.is_none() || packaging.is_none() {
                 let reason = if choice.is_none() {
-                    "missing decision"
+                    "missing decision".to_owned()
                 } else if l.kind == Kind::Component {
-                    "incomplete component"
-                } else if !packs.contains_key(key) {
-                    "missing selected pack"
+                    format!("incomplete component {key}")
+                } else if let Some(pack) = offer {
+                    pack.missing_inputs(l)
                 } else {
-                    "missing price, size, use, basis or yield"
+                    format!("missing selected pack for {key}")
                 };
                 out.issues.push(format!("{}: {reason}", l.key));
             }
@@ -454,7 +478,7 @@ fn preview(p: Preview) -> Result<Value> {
     let price = food.map(|v| v.div(target)?.ceil()).transpose()?;
     let daily = p
         .scenario
-        .map(|s| s.calculate(cents(food)?, cents(pkg)?, target))
+        .map(|s| s.calculate(cents(food)?, cents(pkg)?, price, bps))
         .transpose()?;
     let mut batches = vec![];
     for recipe in &p.book.recipes {
@@ -473,10 +497,51 @@ fn preview(p: Preview) -> Result<Value> {
 }
 
 impl Scenario {
-    fn calculate(self, food: Option<i64>, pkg: Option<i64>, target: Ratio) -> Result<Value> {
-        let (Some(f), Some(p), Some(fixed), Some(fee), Some(volume)) = (
+    fn calculate(
+        self,
+        food: Option<i64>,
+        pkg: Option<i64>,
+        target_price: Option<i64>,
+        target_bps: i64,
+    ) -> Result<Value> {
+        // Validate supplied fields even when an unrelated quote is missing.
+        for value in [
+            self.fixed_per_day_cents,
+            self.profit_per_day_cents,
+            self.menu_price_cents,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            Ratio::int(value)?;
+        }
+        if self.fee_bps.is_some_and(|fee| !(0..10000).contains(&fee))
+            || self.volume.is_some_and(|n| !(1..=1_000_000).contains(&n))
+        {
+            return Err("invalid fee or volume");
+        }
+        let mut result = self.daily(food, pkg, target_price)?;
+        if let Some(menu) = self.menu_price_cents {
+            // Whole cents that fit below the cap. A budget is not an observed cost.
+            let budget = checked(i128::from(menu) * i128::from(target_bps) / 10000)?;
+            result["menuPriceCents"] = json!(menu);
+            result["foodBudgetCents"] = json!(budget);
+            result["withinFoodTarget"] =
+                json!(target_price.filter(|_| menu > 0).map(|price| menu >= price));
+        }
+        Ok(result)
+    }
+
+    fn daily(
+        &self,
+        food: Option<i64>,
+        pkg: Option<i64>,
+        target_price: Option<i64>,
+    ) -> Result<Value> {
+        let (Some(f), Some(p), Some(food_target), Some(fixed), Some(fee), Some(volume)) = (
             food,
             pkg,
+            target_price,
             self.fixed_per_day_cents,
             self.fee_bps,
             self.volume,
@@ -485,9 +550,6 @@ impl Scenario {
                 json!({"suggestedPriceCents":null,"floorPriceCents":null,"foodTargetCents":null,"contributionCents":null,"dailyAfterFixedCents":null,"breakEvenUnits":null,"issues":["missing scenario inputs"]}),
             );
         };
-        if !(0..10000).contains(&fee) || !(1..=1_000_000).contains(&volume) {
-            return Err("invalid fee or volume");
-        }
         let overhead =
             Ratio::int(fixed)?.add(Ratio::int(self.profit_per_day_cents.unwrap_or(0))?)?;
         let base = Ratio::int(f)?.add(Ratio::int(p)?)?;
@@ -496,7 +558,8 @@ impl Scenario {
             .mul(Ratio::int(10000)?)?
             .div(Ratio::int(10000 - fee)?)?
             .ceil()?;
-        let food_target = Ratio::int(f)?.div(target)?.ceil()?;
+        // Reuse the unrounded portion calculation for the target, even if
+        // rounding the serving cost would move the price by a cent.
         let suggested = floor.max(food_target);
         let price = self.menu_price_cents.unwrap_or(suggested);
         Ratio::int(price)?;
