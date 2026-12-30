@@ -115,6 +115,21 @@ impl SiteService {
     }
 
     pub fn router(self) -> Router {
+        let site = self.clone();
+        let costing = crate::recipe_costing::router(move |hash| {
+            let site = site.clone();
+            async move {
+                let mut tx = site.transaction().await.map_err(|err| err.0)?;
+                let user: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT user_id FROM public.resolve_identity($1)
+                     WHERE kind='session' AND tenant_id=$2 AND role IN ('owner','manager')"
+                )
+                .bind(hash).bind(site.site_id).fetch_optional(&mut *tx).await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                tx.commit().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                Ok((site.site_id, user.ok_or(StatusCode::FORBIDDEN)?))
+            }
+        });
         Router::new()
             .route("/ready", get(ready))
             .route("/v1/auth/pin-login", post(login))
@@ -133,6 +148,7 @@ impl SiteService {
                 },
             ))
             .with_state(self)
+            .merge(costing)
     }
 
     fn check_site(&self, site: Uuid) -> Result<(), Error> {
