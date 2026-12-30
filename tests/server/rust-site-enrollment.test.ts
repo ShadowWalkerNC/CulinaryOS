@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
@@ -77,17 +77,21 @@ test('Rust HTTPS site enrolls once, scopes KDS access and persists revocation', 
     await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
     const origin = `https://127.0.0.1:${address.port}`;
     const ca = readFileSync(certificate);
-    const call = (path: string, method = 'GET', body?: unknown, token?: string): Promise<{ status: number; body: any }> =>
+    const call = (path: string, method = 'GET', body?: unknown, token?: string, site?: string): Promise<{ status: number; body: any }> =>
       new Promise((resolve, reject) => {
         const req = request(origin + path, {
           method, ca, timeout: 30000,
-          headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+          headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}),
+            ...(site ? { 'x-tenant-id': site } : {}) },
         }, res => {
           const chunks: Buffer[] = [];
           res.on('data', chunk => chunks.push(chunk));
           res.on('error', reject);
           res.on('end', () => {
-            try { resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString()) }); }
+            try {
+              const text = Buffer.concat(chunks).toString();
+              resolve({ status: res.statusCode!, body: text ? JSON.parse(text) : null });
+            }
             catch (error) { reject(error); }
           });
         });
@@ -131,6 +135,40 @@ test('Rust HTTPS site enrolls once, scopes KDS access and persists revocation', 
       assert.equal(login.status, 200);
       ownerToken = login.body.data.token;
       assert.equal(login.body.data.role, 'owner');
+      const root = '/v1/kitchenkit/recipes/';
+      const convert = (token: string, site = tenantId) => call(root + 'convert', 'POST',
+        { schemaVersion: 1, amount: 16, from_unit: 'oz', to_unit: 'lb' }, token, site);
+      // Arithmetic contract only. No menu, offer or recipe rows are seeded here.
+      const preview = {
+        schemaVersion: 1, recipeId: 'batch', serving: { quantity: 1, unit: 'each' },
+        book: {
+          packs: [{ id: 'p', ingredientId: 'i', selected: true, quantity: 1, unit: 'lb',
+            priceCents: 480, provenance: 'proposed' }],
+          recipes: [{ id: 'batch', provenance: 'proposed', output: { quantity: 2, unit: 'each', provenance: 'proposed' },
+            lines: [{ key: '1', kind: 'ingredient', refId: 'i', basis: 'AP', quantity: 16, unit: 'oz' }] }],
+        },
+      };
+      const first = await call(root + 'cost-preview', 'POST', preview, ownerToken, tenantId);
+      assert.equal(first.status, 200);
+      assert.equal(first.body.data.portion.foodCents, 240);
+      assert.deepEqual(await call(root + 'cost-preview', 'POST', preview, ownerToken, tenantId), first);
+      assert.equal((await call(root + 'cost-preview', 'POST', preview, ownerToken, other.rows[0].id)).status, 403);
+      assert.equal((await call(root + 'cost-preview', 'POST', { ...preview, tenantId }, ownerToken, tenantId)).status, 400);
+      for (const state of ['expired', 'revoked']) {
+        const session = (await call('/v1/auth/pin-login', 'POST', { tenantId, pin: ownerPin })).body.data.token;
+        const grant = (await call(root + 'preview-grant', 'POST', undefined, session, tenantId)).body.data.token;
+        assert.equal((await convert(grant)).body.data.converted_amount, 1);
+        assert.equal((await convert(grant, other.rows[0].id)).status, 403);
+        assert.equal((await call(root + 'preview-grant', 'POST', undefined, grant, tenantId)).status, 403);
+        const digest = createHash('sha256').update(session).digest('hex');
+        const sql = state === 'expired'
+          ? "UPDATE public.auth_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1"
+          : 'UPDATE public.auth_sessions SET revoked_at = now() WHERE token_hash = $1';
+        assert.equal((await db.query(sql, [digest])).rowCount, 1);
+        assert.equal((await convert(grant)).status, 403);
+        assert.equal((await convert(session)).status, 403);
+        assert.equal((await call(root + 'cost-preview', 'POST', preview, grant, tenantId)).status, 403);
+      }
       const payload = { role: 'kds', station: 'grill', label: 'Grill test' };
       assert.equal((await call(pairingPath, 'POST', payload)).status, 401);
       assert.equal((await call('/v1/sites/00000000-0000-0000-0000-000000000001/pairings', 'POST', payload, ownerToken)).status, 403);

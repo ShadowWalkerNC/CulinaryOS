@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recipe cost · CulinaryOS</title>
+<link rel="stylesheet" href="/recipe-cost/preview.css">
+<script defer src="/recipe-cost/preview.js"></script>
+</head>
+<body>
+<main>
+  <header><div><small>CulinaryOS &nbsp; / &nbsp; KitchenKit</small><h1>Recipe cost</h1></div>
+    <button type="button" id="lock" hidden>Lock</button></header>
+  <p role="status" id="message" aria-live="polite">Sign in with an owner or manager PIN.</p>
+  <form id="login" autocomplete="off">
+    <label>Site ID <span>Required on shared servers</span>
+      <input id="site" placeholder="Local workstation" maxlength="36" spellcheck="false">
+    </label>
+    <label>Staff PIN<input id="pin" type="password" required inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="off" maxlength="8"></label>
+    <button class="primary" type="submit">Unlock preview</button>
+  </form>
+  <form id="cost" hidden>
+    <section>
+      <h2>Recipe book</h2>
+      <p>Choose a JSON book with recipes and purchase packs priced in cents. Only the selected server receives the preview. No changes are saved.</p>
+      <label>Book file<input id="file" type="file" accept=".json,application/json" required></label>
+      <label>Recipe<select id="recipe" required></select></label>
+      <div class="row">
+        <label>Serving size<input id="quantity" type="number" step="any" min="0.000001" value="1" required></label>
+        <label>Unit<input id="unit" maxlength="16" required></label>
+        <label>Food target (%)<input id="target" type="number" step="0.01" min="0.01" max="100" value="30" required></label>
+      </div>
+    </section>
+    <section id="results" hidden aria-live="polite">
+      <h2 id="portion-heading">Per serving</h2>
+      <dl><dt>Food</dt><dd id="food"></dd><dt>Packaging</dt><dd id="packaging"></dd>
+      <dt>Total cost</dt><dd id="total"></dd><dt>Food target price</dt><dd id="price"></dd></dl>
+      <p id="source"></p>
+      <details id="review"><summary id="issue-count">Review inputs</summary><ul id="issues"></ul></details>
+    </section>
+    <footer><button class="primary" type="submit" disabled>Calculate cost</button></footer>
+  </form>
+</main>
+</body></html>

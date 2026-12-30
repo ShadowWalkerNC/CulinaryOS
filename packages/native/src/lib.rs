@@ -162,5 +162,6 @@ pub mod cloud_bridge;
 pub mod local_store;
 pub mod payment_session;
 mod pin_verifier;
+mod recipe_costing;
 pub mod site;
 pub mod standalone;

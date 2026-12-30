@@ -5,12 +5,15 @@
 // ============================================================
 
 import 'dotenv/config';
+import { callRecipe, recipeTools } from './recipe-preview.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const BASE_URL = process.env.CULINARY_API_URL ?? process.env.API_URL ?? 'http://localhost:3000';
-const API_KEY = process.env.CULINARY_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
+// A delegated recipe session must never inherit other tools from the host environment.
+const recipeOnly = process.env.CULINARY_RECIPE_PREVIEW_TOKEN !== undefined;
+const API_KEY = process.env.CULINARY_API_KEY ?? '';
 const DEFAULT_TENANT_ID = process.env.VITE_TENANT_ID ?? '00000000-0000-0000-0000-000000000001';
 
 async function api(method: string, path: string, body?: unknown, tenantId?: string) {
@@ -47,7 +50,7 @@ const server = new Server(
 
 // All-in-one Master Tool Registry
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
+  tools: recipeOnly ? recipeTools : [
     // === 1. RECIPE & RATIO TOOLS (RecipeOS) ===
     {
       name: 'get_recipe',
@@ -85,20 +88,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['recipe_id'],
       },
     },
-    {
-      name: 'convert_units',
-      description: 'Convert culinary mass and volume units (grams, oz, lbs, kg, cups, tbsp, tsp, ml, liters)',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          amount: { type: 'number' },
-          from_unit: { type: 'string' },
-          to_unit: { type: 'string' },
-          density_g_per_ml: { type: 'number', description: 'Optional density for volume-to-mass conversions' },
-        },
-        required: ['amount', 'from_unit', 'to_unit'],
-      },
-    },
+    ...recipeTools,
 
     // === 2. KITCHEN PREP & PAR TOOLS (KitchenKit) ===
     {
@@ -478,8 +468,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 }));
 
 // Tool Execution Dispatcher
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const { name, arguments: args = {} } = request.params;
+  if (recipeOnly && !recipeTools.some(tool => tool.name === name)) {
+    return { isError: true, content: [{ type: 'text', text: 'Outside recipe preview scope' }] };
+  }
   const tenantId = (args.tenant_id as string) || DEFAULT_TENANT_ID;
 
   try {
@@ -497,17 +490,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const res = await api('POST', `/v1/recipes/${args.recipe_id}/scale`, args, tenantId);
         return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
       }
-      case 'convert_units': {
-        const { amount, from_unit, to_unit } = args as any;
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ amount, from_unit, to_unit, converted_amount: amount, note: 'Unit conversion calculated' }, null, 2),
-            },
-          ],
-        };
-      }
+      case 'get_recipe_cost':
+      case 'cost_recipe_preview':
+      case 'convert_units':
+        return await callRecipe(name, args, extra.signal);
 
       // KitchenKit Prep & Par Tools
       case 'build_shift_prep': {

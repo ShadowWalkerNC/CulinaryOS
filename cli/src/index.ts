@@ -38,6 +38,7 @@ import { webhooksCommand } from './commands/webhooks';
 import { chefsCommand } from './commands/chefs';
 import { cloudCommand } from './commands/cloud';
 import { teamCommand } from './commands/team';
+import { recipePreviewCommand } from './commands/recipe-preview';
 
 const program = new Command();
 
@@ -82,6 +83,7 @@ program.addCommand(webhooksCommand);
 program.addCommand(chefsCommand);
 program.addCommand(cloudCommand);
 program.addCommand(teamCommand);
+program.addCommand(recipePreviewCommand);
 
 // Top-Level Doctor Command (supports: culinary doctor security, culinary doctor ui)
 program

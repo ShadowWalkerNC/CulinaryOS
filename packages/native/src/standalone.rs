@@ -70,6 +70,10 @@ impl InnerState {
             .map(|(_, token)| token)
             .ok_or(LocalStoreError::Unauthorized)?;
         let key = sha256_hex(token);
+        self.authenticate_session_hash(key)
+    }
+
+    fn authenticate_session_hash(&mut self, key: String) -> Result<StaffMember, ApiError> {
         let session = self.sessions.get(&key).ok_or(LocalStoreError::Unauthorized)?;
         if Instant::now() < session.expires_at {
             if let Some(staff) = self.store.staff_by_id(session.staff_id) {
@@ -398,6 +402,20 @@ impl StandaloneService {
     }
 
     pub fn router(self) -> Router {
+        let service = self.clone();
+        let costing = crate::recipe_costing::router(move |hash| {
+            let service = service.clone();
+            async move {
+                let mut state = service.inner.try_lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                let staff = state.authenticate_session_hash(hash).map_err(|err| err.0)?;
+                if !state.store.is_setup_completed()
+                    || !matches!(staff.role, StaffRole::Owner | StaffRole::Manager)
+                {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                Ok((state.store.site_id(), staff.id))
+            }
+        });
         Router::new()
             .route("/", get(workstation_ui))
             .route("/setup", get(first_run_installer_ui))
@@ -556,6 +574,7 @@ impl StandaloneService {
             .layer(middleware::from_fn(cors_layer))
             .layer(DefaultBodyLimit::max(65536))
             .with_state(self)
+            .merge(costing.layer(middleware::from_fn(cors_layer)))
     }
 }
 
@@ -4361,7 +4380,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             <span class="venue-name" id="display-venue-name">Local Workstation</span>
             <span class="venue-meta">
               <span class="pulse-dot"></span>
-              <span>127.0.0.1:3000</span>
+              <span id="station-origin"></span>
             </span>
           </div>
         </div>
@@ -4443,6 +4462,14 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
             </span>
             <span class="shortcut-badge">F6</span>
           </button>
+          <button type="button" class="rail-btn nav-btn" onclick="switchSurface('/recipe-cost', this)" title="Recipe cost">
+            <span class="rail-btn-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 7h8M8 12h2m4 0h2M8 17h2m4 0h2"/>
+              </svg>
+              <span class="nav-label">Recipe cost</span>
+            </span>
+          </button>
         </nav>
 
         <div class="section-kicker">Station Tools</div>
@@ -4492,7 +4519,7 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       <div class="rail-footer">
         <div class="staff-badge" title="Local Embedded SQLite Database">
           <span class="pulse-dot"></span>
-          <span class="staff-text" id="staff-display">Local DB · Owner #1234</span>
+          <span class="staff-text" id="staff-display">Local workstation</span>
         </div>
       </div>
     </aside>
@@ -4836,7 +4863,8 @@ const STANDALONE_WORKSTATION_HTML: &str = r##"<!DOCTYPE html>
       }
     });
 
-    fetch('/v1/settings')
+    document.getElementById('station-origin').textContent = location.host;
+    fetch('/v1/setup/status', {cache:'no-store'})
       .then(r => r.json())
       .then(d => {
         if (d.data && d.data.restaurantName) {
@@ -5962,6 +5990,45 @@ mod tests {
         assert_eq!(trf.total_cost_cents, 64000);
         assert_eq!(trf.items_count, 8);
         assert_eq!(trf.status, "requested");
+    }
+
+    #[tokio::test]
+    async fn recipe_preview_checks_the_live_standalone_session_on_each_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.store");
+        let site = Uuid::new_v4();
+        let svc = StandaloneService::open(&path, site, Uuid::new_v4().to_string()).unwrap();
+        let app = svc.clone().router();
+        let (status, _) = test_request(&app, "POST", "/v1/setup/complete", Some(json!({
+            "ownerPin":"8492", "restaurantName":"Preview test", "loadSampleData":false,
+            "connectSaasDemo":false
+        })), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let login = test_pin_session(&app, "8492").await;
+        let token = login["token"].as_str().unwrap();
+        let before = fs::read(&path).unwrap();
+        let route = |name: &str, tenant: Uuid, bearer: &str, body: Body| {
+            app.clone().oneshot(Request::post(format!("/v1/kitchenkit/recipes/{name}"))
+                .header("x-tenant-id", tenant.to_string())
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body).unwrap())
+        };
+        let grant = route("preview-grant", site, token, Body::empty()).await.unwrap();
+        assert_eq!(grant.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(grant.into_body(), 4096).await.unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        let delegated = result["data"]["token"].as_str().unwrap();
+        let request = || Body::from(r#"{"schemaVersion":1,"amount":16,"from_unit":"oz","to_unit":"lb"}"#);
+        for key in [token, delegated] {
+            assert_eq!(route("convert", Uuid::new_v4(), key, request()).await.unwrap().status(), StatusCode::FORBIDDEN);
+            assert_eq!(route("convert", site, key, request()).await.unwrap().status(), StatusCode::OK);
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        svc.inner.lock().unwrap().sessions.get_mut(&sha256_hex(token)).unwrap().expires_at = Instant::now();
+        for key in [delegated, token] {
+            assert_eq!(route("convert", site, key, request()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
     }
 
     #[tokio::test]
