@@ -20,8 +20,10 @@ const up=(n:number)=>Math.ceil((n-Number.EPSILON)*100)/100;
 export function normalize(quantity:number|null,unit:string):Qty{
  if(!valid(quantity))throw Error('missing or invalid quantity');
  const u=unit.trim().toLowerCase();
- if(Object.hasOwn(W,u))return {dimension:'weight',amount:quantity*W[u]};
- if(Object.hasOwn(V,u))return {dimension:'volume',amount:quantity*V[u]};
+ const weight=Object.hasOwn(W,u)?W[u]:undefined;
+ const volume=Object.hasOwn(V,u)?V[u]:undefined;
+ if(weight!==undefined)return {dimension:'weight',amount:quantity*weight};
+ if(volume!==undefined)return {dimension:'volume',amount:quantity*volume};
  if(E.includes(u))return {dimension:'each',amount:quantity};
  throw Error('unknown unit: '+unit);
 }
