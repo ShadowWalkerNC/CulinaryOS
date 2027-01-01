@@ -83,9 +83,16 @@ export function CheckoutView() {
   const [splitCancelDone, setSplitCancelDone] = useState<{ refundedCents: number } | null>(null);
 
   const qc = useQueryClient();
+  // The native split plan requires at least two distinct seats.
+  const rawItems = order?.items ?? [];
+  const seatTotals: Record<number, number> = {};
+  rawItems.forEach((item: any) => {
+    const s = item.seat_number ?? 1;
+    seatTotals[s] = (seatTotals[s] ?? 0) + item.line_total;
+  });
   const { data: seatSplitProgress } = useSeatSplitProgress(
     order?.id ?? null,
-    Boolean(order && order.status !== 'paid' && order.status !== 'voided')
+    Boolean(order && order.status !== 'paid' && order.status !== 'voided' && Object.keys(seatTotals).length >= 2)
   );
 
   useEffect(() => {
@@ -97,6 +104,7 @@ export function CheckoutView() {
     setSplitCancelDone(null);
   }, [order?.id]);
 
+  const [printStatus, setPrintStatus] = useState<string | null>(null);
   if (!order) return null;
 
   const isSeatPreview = selectedSeatFilter != null;
@@ -110,7 +118,6 @@ export function CheckoutView() {
     (seatSplitProgress?.paidSeats.length ?? 0) > 0 &&
     (seatSplitProgress?.remainingCents ?? 0) > 0 &&
     !seatSplitProgress?.cancelled;
-  const rawItems = order.items ?? [];
   const filteredItems = selectedSeatFilter != null 
     ? rawItems.filter((i: any) => (i.seat_number ?? 1) === selectedSeatFilter)
     : rawItems;
@@ -129,7 +136,8 @@ export function CheckoutView() {
     }))
   );
   const effectiveTaxRatio = subtotal > 0 ? taxableSubtotal / subtotal : 1;
-  const tax = Math.round(taxResult.totalTaxCents * effectiveTaxRatio);
+  // Seat tax includes the server's allocation of any remainder cent.
+  const tax = selectedServerSeat?.taxCents ?? Math.round(taxResult.totalTaxCents * effectiveTaxRatio);
   
   let tipAmount = 0;
   if (tipPercent === 'custom') {
@@ -148,16 +156,14 @@ export function CheckoutView() {
     config: pricingConfig,
   });
 
-  const total = method === 'cash' ? dualPricing.cashAmountCents : dualPricing.cardAmountCents;
+  const total = method === 'cash'
+    ? (selectedServerSeat?.totalCents ?? dualPricing.cashAmountCents)
+    : dualPricing.cardAmountCents;
   const cashAmount = Math.round(parseFloat(cashTendered || '0') * 100);
   const changeDue = Math.max(0, cashAmount - total);
 
-  // Group items by seat for Split by Seat breakdown
-  const seatTotals: Record<number, number> = {};
-  rawItems.forEach((item: any) => {
-    const s = item.seat_number ?? 1;
-    seatTotals[s] = (seatTotals[s] ?? 0) + item.line_total;
-  });
+  const sufficientSeatCash = selectedServerSeat != null && Number.isSafeInteger(cashAmount)
+    && cashAmount >= selectedServerSeat.totalCents;
 
   async function kickCashDrawer() {
     try {
@@ -180,8 +186,10 @@ export function CheckoutView() {
     const API = getApiBase();
     const headers = apiHeaders(tenantId);
 
+    const nativeCash = method === 'cash' && order.siteId != null;
     const payload = {
-      amount: total,
+      amount: nativeCash ? cashAmount : total,
+      ...(nativeCash && { shiftId: order.shiftId }),
       method,
       tip_amount: tipAmount,
       tip_cents: tipAmount,
@@ -190,6 +198,19 @@ export function CheckoutView() {
     };
 
     try {
+      if (nativeCash) {
+        const { employee } = usePOSStore.getState();
+        if (!employee || employee.tenantId !== order.siteId || tenantId !== order.siteId ||
+            headers.Authorization !== `Bearer ${employee.accessToken}`) {
+          throw new Error('Sign in at the order site before taking cash.');
+        }
+        if (typeof order.shiftId !== 'string' || !order.shiftId.trim()) {
+          throw new Error('Missing cash shift. Reload the order before taking cash.');
+        }
+        if (!Number.isSafeInteger(cashAmount) || cashAmount < total) {
+          throw new Error('Enter enough cash to cover the check.');
+        }
+      }
       if (method === 'card' || method === 'tap' || method === 'scan') {
         throw new Error('Card payments require verified processor settlement. Offline card payment is unavailable.');
       }
@@ -317,14 +338,12 @@ export function CheckoutView() {
   }
 
   async function settleSelectedSeatCash() {
-    if (!order || selectedSeatFilter == null || !seatSplitProgress || !selectedServerSeat) return;
+    if (!order || selectedSeatFilter == null || !seatSplitProgress || !sufficientSeatCash) return;
     setDrawerFeedback(null);
     setPaymentError(null);
     setProcessing(true);
     const tenantId = order.tenant_id ?? usePOSStore.getState().tenantId;
     const API = getApiBase();
-    const tenderedCents =
-      cashAmount >= selectedServerSeat.totalCents ? cashAmount : selectedServerSeat.totalCents;
     try {
       const res = await fetch(
         `${API}/v1/orders/${encodeURIComponent(order.id)}/seat-split/settle-cash`,
@@ -335,7 +354,7 @@ export function CheckoutView() {
             operationId: `seat-cash-${order.id}-${seatSplitProgress.plan.orderRevision}-s${selectedSeatFilter}`,
             orderRevision: seatSplitProgress.plan.orderRevision,
             seat: selectedSeatFilter,
-            tenderedCents,
+            tenderedCents: cashAmount,
           }),
         }
       );
@@ -452,7 +471,6 @@ export function CheckoutView() {
     }
   }
 
-  const [printStatus, setPrintStatus] = useState<string | null>(null);
 
   function buildReceiptPayload(): ReceiptPayload {
     return {
@@ -952,8 +970,7 @@ export function CheckoutView() {
                 Fast Cash Tender Hotkeys
               </span>
               <div className="grid grid-cols-4 gap-2 pt-1">
-                {[total / 100, 20, 50, 100].map((amt, idx) => {
-                  const val = Math.ceil(amt);
+                {[total / 100, 20, 50, 100].map((val, idx) => {
                   return (
                     <button
                       key={idx}
@@ -1028,7 +1045,7 @@ export function CheckoutView() {
         {isSeatPreview && method === 'cash' && selectedServerSeat && !selectedSeatPaid && !seatSplitProgress?.cancelled && (
           <button
             type="button"
-            disabled={processing}
+            disabled={processing || !sufficientSeatCash}
             onClick={() => void settleSelectedSeatCash()}
             className="w-full min-h-[48px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black py-3.5 px-4 rounded-2xl text-sm uppercase tracking-wider transition-all shadow-lg active:scale-[0.97] disabled:opacity-50 mt-4 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >

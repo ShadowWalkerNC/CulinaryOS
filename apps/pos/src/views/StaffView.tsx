@@ -34,12 +34,13 @@ export function StaffView() {
       apiBase: getApiBase(),
     });
     setBusy(false);
-    if (!result.ok || !result.session) {
+    if (!result.ok || !result.session?.tenantId?.trim() || !result.session.userId || !result.session.accessToken) {
       setError(result.error ?? 'Invalid PIN');
       setPin('');
       return;
     }
     setEmployee({
+      tenantId: result.session.tenantId,
       name: result.session.displayName ?? 'Staff',
       role: result.session.role,
       userId: result.session.userId,

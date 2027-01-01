@@ -15,10 +15,10 @@ import {
   translateTicketItem,
   abbreviateItemName,
   abbreviateModifier,
-  apiHeaders,
   getApiBase,
   type SupportedLanguage,
 } from '@culinaryos/shared';
+import { useKitchen } from '../KitchenGate';
 import {
   BAND_STRIP,
   BAND_TEXT,
@@ -84,10 +84,11 @@ export function TicketCard({
   onFire,
   onQuickScrap,
 }: Props) {
-  const elapsed = ticket.elapsedSeconds ?? 0;
-  const timer = getTimerMeta(elapsed);
+  const elapsed = ticket.elapsedSeconds;
+  const timer = elapsed === undefined ? undefined : getTimerMeta(elapsed);
   const isHeld = ticket.courseHoldStatus === 'held';
   const canBump = !isHeld && ticket.status !== 'voided';
+  const { headers } = useKitchen();
   const [scrapItemName, setScrapItemName] = useState<string | null>(null);
   const [scrapSuccess, setScrapSuccess] = useState(false);
   const [completedItemIds, setCompletedItemIds] = useState<Set<string>>(new Set());
@@ -105,15 +106,15 @@ export function TicketCard({
   };
 
   // Multi-course pacing tiers: held >= 12m warns, held >= 15m is urgent.
-  const isPacingAlert = isHeld && elapsed >= HOLD_ALERT_SECS;
-  const isPacingUrgent = isHeld && elapsed >= HOLD_URGENT_SECS;
+  const isPacingAlert = isHeld && elapsed !== undefined && elapsed >= HOLD_ALERT_SECS;
+  const isPacingUrgent = isHeld && elapsed !== undefined && elapsed >= HOLD_URGENT_SECS;
 
   // Accent bar: hold tiers win at their escalation points, else the band.
   const topAccentColor = isPacingUrgent
     ? 'bg-[#FCA5A5] animate-pulse'
     : isPacingAlert
       ? 'bg-[#FDE047]'
-      : BAND_STRIP[timer.band];
+      : timer ? BAND_STRIP[timer.band] : 'bg-slate-500';
 
   async function handleQuickScrapSubmit(
     itemName: string,
@@ -128,10 +129,9 @@ export function TicketCard({
       });
     } else {
       // Direct API fallback
-      const tenantId = (import.meta as any).env?.VITE_TENANT_ID || '00000000-0000-0000-0000-000000000001';
       await fetch(`${getApiBase()}/v1/ops/waste/quick`, {
         method: 'POST',
-        headers: apiHeaders(tenantId),
+        headers: headers(),
         body: JSON.stringify({ ingredient: itemName, itemName, quantity: 1, reason }),
       }).catch(() => {});
     }
@@ -167,7 +167,7 @@ export function TicketCard({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>PACING ALERT: FIRE COURSE {ticket.courseNumber} NOW!</span>
           </div>
-          <span className="font-mono">+{Math.floor(elapsed / 60)}m</span>
+          {elapsed !== undefined && <span className="font-mono">+{Math.floor(elapsed / 60)}m</span>}
         </div>
       )}
 
@@ -367,13 +367,14 @@ export function TicketCard({
 
       {/* Timer & Aging alert */}
       <div className="flex justify-between items-center mt-auto pt-3 border-t border-[#263248]">
-        <CulinaryBadge variant={timer.badgeVariant}>
-          {timer.alertName}
-        </CulinaryBadge>
-
-        <div className={`font-mono text-2xl font-black tracking-tight ${timer.textColor}`}>
-          {timer.label}
-        </div>
+        {timer ? <>
+          <CulinaryBadge variant={timer.badgeVariant}>
+            {timer.alertName}
+          </CulinaryBadge>
+          <div className={`font-mono text-2xl font-black tracking-tight ${timer.textColor}`}>
+            {timer.label}
+          </div>
+        </> : <span>Ticket time unknown</span>}
       </div>
 
       {/* Actions: Fire Course (if held) or Bump Button */}

@@ -29,37 +29,33 @@ export const KitchenKdsView: React.FC = () => {
 
   const activeStation = STATIONS[stationIndex] || 'all';
 
-  const [projection, setProjection] = useState<any>({
-    tickets: [],
-    activeCount: 0,
-    avgTicketSeconds: 434,
-    oldestTicketSeconds: 762,
-    readyCount: 3,
-    items86: [],
-  });
-
+  const [board, setProjection] = useState<any>(null);
+  const online = board?.stationView === activeStation;
+  const projection = online ? board : { tickets: [], activeCount: 0, items86: [], readOnly: true };
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
-  const [online, setOnline] = useState<boolean>(true);
   const [recentlyBumped, setRecentlyBumped] = useState<any[]>([]);
-
   const client = useMemo(() => new DisplayClient(), []);
 
-  // Fetch live projection data
-  const loadProjection = useCallback(async () => {
-    try {
-      const data = await client.fetchProjection('kitchen', activeStation, 'culinaryos');
-      setProjection(data);
-      setOnline(true);
-    } catch {
-      setOnline(false);
-    }
-  }, [client, activeStation]);
-
   useEffect(() => {
-    loadProjection();
-    const interval = setInterval(loadProjection, 5000);
-    return () => clearInterval(interval);
-  }, [loadProjection]);
+    let current = true;
+    let next: ReturnType<typeof setTimeout>;
+    setProjection(null);
+    setRecentlyBumped([]);
+    async function poll() {
+      try {
+        const data = await client.fetchProjection('kitchen', activeStation, 'culinaryos');
+        if (current) setProjection({ ...data, stationView: activeStation });
+      } catch {
+        if (current) {
+          setProjection(null);
+          setRecentlyBumped([]);
+        }
+      }
+      if (current) next = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => { current = false; clearTimeout(next); };
+  }, [client, activeStation]);
 
   // Handle remote commands from heartbeat (e.g. manager changes view or requests refresh)
   const handleRemoteCommand = useCallback((cmd: DisplayRemoteCommand) => {
@@ -92,7 +88,7 @@ export const KitchenKdsView: React.FC = () => {
   // Bump action
   const handleBump = useCallback(
     async (ticket: any) => {
-      if (!ticket) return;
+      if (!ticket || projection.readOnly) return;
 
       // Optimistically remove from state
       setRecentlyBumped((prev) => [ticket, ...prev.slice(0, 4)]);
@@ -108,12 +104,12 @@ export const KitchenKdsView: React.FC = () => {
       // Call API
       await client.bumpTicket(ticket.id);
     },
-    [client, projection.tickets.length]
+    [client, projection.tickets.length, projection.readOnly]
   );
 
   // Undo / Recall bumped ticket
   const handleRecall = useCallback(() => {
-    if (recentlyBumped.length === 0) return;
+    if (projection.readOnly || recentlyBumped.length === 0) return;
     const recalled = recentlyBumped[0];
     setRecentlyBumped((prev) => prev.slice(1));
     setProjection((prev: any) => ({
@@ -121,7 +117,7 @@ export const KitchenKdsView: React.FC = () => {
       tickets: [recalled, ...prev.tickets],
       activeCount: prev.activeCount + 1,
     }));
-  }, [recentlyBumped]);
+  }, [recentlyBumped, projection.readOnly]);
 
   // Remote D-Pad Navigation:
   // LEFT / RIGHT: Navigate tickets
@@ -148,7 +144,7 @@ export const KitchenKdsView: React.FC = () => {
     <DisplayShell
       brand="culinaryos"
       online={online}
-      bannerContent={<TvAlertStrip items86={projection.items86} />}
+      bannerContent={<TvAlertStrip items86={projection.items86 ?? []} />}
       headerProps={{
         title: 'KITCHEN DISPLAY SYSTEM',
         subtitle: `STATION: ${activeStation.toUpperCase()} • ${tickets.length} ACTIVE ORDERS`,
@@ -156,36 +152,27 @@ export const KitchenKdsView: React.FC = () => {
         rightBadge: (
           <div className="flex items-center gap-4 bg-[#101726] border border-slate-700 px-4 py-1.5 rounded-xl font-mono text-xs">
             <span className="text-slate-400">
-              ACTIVE: <strong className="text-white text-sm">{projection.activeCount}</strong>
+              ACTIVE: <strong className="text-white text-sm">{online ? projection.activeCount : '—'}</strong>
             </span>
-            <span className="text-slate-600">|</span>
-            <span className="text-slate-400">
-              AVG:{' '}
-              <strong className="text-amber-400 text-sm">
-                {Math.floor(projection.avgTicketSeconds / 60)}:
-                {(projection.avgTicketSeconds % 60).toString().padStart(2, '0')}
-              </strong>
-            </span>
-            <span className="text-slate-600">|</span>
-            <span className="text-slate-400">
-              OLDEST:{' '}
-              <strong className="text-red-400 text-sm">
-                {Math.floor(projection.oldestTicketSeconds / 60)}:
-                {(projection.oldestTicketSeconds % 60).toString().padStart(2, '0')}
-              </strong>
-            </span>
+            {projection.readOnly ? <span>Read only</span> : <>
+              <span>AVG: {Math.floor(projection.avgTicketSeconds / 60)}:{(projection.avgTicketSeconds % 60).toString().padStart(2, '0')}</span>
+              <span>OLDEST: {Math.floor(projection.oldestTicketSeconds / 60)}:{(projection.oldestTicketSeconds % 60).toString().padStart(2, '0')}</span>
+            </>}
           </div>
         ),
       }}
       remoteHints={[
         '[◀ ▶] Select Ticket',
-        '[OK] Bump Ticket',
-        '[BACK] Undo / Recall',
+        ...(projection.readOnly ? [] : ['[OK] Bump Ticket', '[BACK] Undo / Recall']),
         '[▲ ▼] Switch Station (' + activeStation.toUpperCase() + ')',
       ]}
     >
       {/* Horizontal Ticket Rail with smooth horizontal scroll */}
-      {tickets.length === 0 ? (
+      {!online ? (
+        <div role="status" className="flex-1 flex items-center justify-center">
+          Station unavailable. Check the connection and display assignment.
+        </div>
+      ) : tickets.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center font-mono">
           <div className="w-20 h-20 rounded-full bg-emerald-500/10 border-2 border-emerald-500/30 flex items-center justify-center text-4xl mb-4">
             ✓
@@ -204,7 +191,7 @@ export const KitchenKdsView: React.FC = () => {
               <TvTicketCard
                 id={t.id}
                 orderNumber={t.orderNumber}
-                orderType={t.orderType}
+                orderType={projection.readOnly ? t.orderType ?? '' : t.orderType}
                 tableNumber={t.tableNumber}
                 elapsedSeconds={t.elapsedSeconds}
                 status={t.status}
@@ -214,7 +201,7 @@ export const KitchenKdsView: React.FC = () => {
                 allergyFlag={t.allergyFlag}
                 specialInstructions={t.notes}
                 isFocused={idx === focusedIndex}
-                onBump={() => handleBump(t)}
+                onBump={projection.readOnly ? undefined : () => handleBump(t)}
                 warningMinutes={5}
                 criticalMinutes={10}
               />

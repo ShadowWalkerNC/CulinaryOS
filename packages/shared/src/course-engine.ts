@@ -15,14 +15,14 @@ export interface PacingOrderSummary {
   orderId: string;
   tableNumber: string | null;
   c1Status: string;
-  c1ElapsedSeconds: number;
+  c1ElapsedSeconds: number | null;
   c2Status: string;
   c2TicketId: string | null;
   c3Status: string;
   c3TicketId: string | null;
   targetC2FireSeconds: number;
-  remainingToC2Seconds: number;
-  pacingAlert: PacingAlertLevel;
+  remainingToC2Seconds: number | null;
+  pacingAlert: PacingAlertLevel | 'unknown';
 }
 
 /** Standard course pacing target: Course 2 should be fired within 12-15m (720-900s) after Course 1 */

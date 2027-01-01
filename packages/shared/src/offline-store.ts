@@ -1181,7 +1181,9 @@ export async function flushDurableQueue(
   headers: Record<string, string> = {},
   fetchImpl?: typeof fetch
 ): Promise<FlushResult> {
-  return getDefaultDurableQueue().flush(scope, syncApiUrl, headers, fetchImpl);
+  // getApiBase() returns '' for the packaged same-origin /v1 proxy.
+  const base = syncApiUrl === '' && typeof window !== 'undefined' ? window.location.origin : syncApiUrl;
+  return getDefaultDurableQueue().flush(scope, base, headers, fetchImpl);
 }
 
 export async function migrateLegacyQueueToDurable(

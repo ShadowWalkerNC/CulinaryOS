@@ -11,6 +11,8 @@ use tempfile::NamedTempFile;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod pacing;
+
 fn serialized_sha256(value: &impl Serialize) -> Result<String, LocalStoreError> {
     let bytes = serde_json::to_vec(value).map_err(|_| LocalStoreError::Storage)?;
     Ok(hex::encode(Sha256::digest(bytes)))
@@ -104,6 +106,8 @@ pub enum OrderStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shift_id: String,
     pub id: String,
     pub site_id: Uuid,
     pub table_number: String,
@@ -244,17 +248,53 @@ pub struct KitchenTicket {
     pub station: String,
     pub status: TicketStatus,
     pub items: Vec<OrderLineItem>,
+    // Absent on legacy records. Omit absent fields to preserve their checksums.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_at_unix: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bumped_at_unix: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CashDrawerSession {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub opened_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_in_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_out_cents: Option<i64>,
     pub id: String,
     pub opening_cents: i64,
     pub cash_sales_cents: i64,
     pub closed: bool,
     pub counted_cents: Option<i64>,
     pub variance_cents: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MovementReceipt {
+    amount_cents: i64,
+    reason: String,
+    drawer: CashDrawerSession,
+}
+
+impl CashDrawerSession {
+    fn balance(&self, sales: i64) -> i128 {
+        i128::from(self.opening_cents) + i128::from(sales)
+            + i128::from(self.paid_in_cents.unwrap_or(0)) - i128::from(self.paid_out_cents.unwrap_or(0))
+    }
+
+    fn check_balance(&self, sales: i64) -> Result<(), LocalStoreError> {
+        if !(0..=i128::from(i64::MAX)).contains(&self.balance(sales)) {
+            return Err(LocalStoreError::InvalidInput("Drawer balance outside supported range"));
+        }
+        Ok(())
+    }
+
+    fn expected_cash(&self) -> i64 {
+        self.balance(self.cash_sales_cents) as i64
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,6 +470,16 @@ pub struct BarTabRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZReportSummaryRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shift_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<usize>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub opened_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_in_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_out_cents: Option<i64>,
     pub id: String,
     pub site_id: Uuid,
     pub date: String,
@@ -553,6 +603,10 @@ pub struct StoreState {
     pub applied_operations: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cash_operation_orders: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cash_tenders: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    movement_receipts: BTreeMap<String, MovementReceipt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_split_plans: BTreeMap<String, SeatSplitPlan>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -797,6 +851,9 @@ impl LocalStore {
             tickets: BTreeMap::new(),
             drawer: CashDrawerSession {
                 id: "drawer-default".to_string(),
+                opened_at: crate::standalone::utc_now_iso8601(),
+                paid_in_cents: None,
+                paid_out_cents: None,
                 opening_cents: 20_000,
                 cash_sales_cents: 0,
                 closed: false,
@@ -805,6 +862,8 @@ impl LocalStore {
             },
             applied_operations: BTreeSet::new(),
             cash_operation_orders: BTreeMap::new(),
+            cash_tenders: BTreeMap::new(),
+            movement_receipts: BTreeMap::new(),
             seat_split_plans: BTreeMap::new(),
             seat_cash_receipts: BTreeMap::new(),
             seat_split_cancellations: BTreeMap::new(),
@@ -1115,55 +1174,59 @@ impl LocalStore {
         seat: u32,
         course: u32,
     ) -> Result<OrderLineItem, LocalStoreError> {
-        self.ensure_order_has_no_split(order_id)?;
-        if qty <= 0 {
-            return Err(LocalStoreError::InvalidInput("Quantity must be >= 1"));
-        }
-        let (name, unit_price_cents, resolved_station) =
-            if let Some(menu_item) = self.state.menu.get(&menu_item_id) {
-                if !menu_item.available {
-                    return Err(LocalStoreError::Conflict("Menu item is 86'd / unavailable"));
-                }
-                (
-                    menu_item.name.clone(),
-                    custom_unit_price_cents.unwrap_or(menu_item.price_cents),
-                    station.unwrap_or_else(|| menu_item.station.clone()),
-                )
-            } else {
-                (
-                    custom_name.unwrap_or_else(|| "Custom Item".to_string()),
-                    custom_unit_price_cents.unwrap_or(0).max(0),
-                    station.unwrap_or_else(|| "hot".to_string()),
-                )
+        self.commit_mutation(|store| {
+            store.ensure_order_has_no_split(order_id)?;
+            if qty <= 0 {
+                return Err(LocalStoreError::InvalidInput("Quantity must be >= 1"));
+            }
+            let (name, unit_price_cents, resolved_station) =
+                if let Some(menu_item) = store.state.menu.get(&menu_item_id) {
+                    if !menu_item.available {
+                        return Err(LocalStoreError::Conflict("Menu item is 86'd / unavailable"));
+                    }
+                    (
+                        menu_item.name.clone(),
+                        custom_unit_price_cents.unwrap_or(menu_item.price_cents),
+                        station.unwrap_or_else(|| menu_item.station.clone()),
+                    )
+                } else {
+                    (
+                        custom_name.unwrap_or_else(|| "Custom Item".to_string()),
+                        custom_unit_price_cents.unwrap_or(0).max(0),
+                        station.unwrap_or_else(|| "hot".to_string()),
+                    )
+                };
+
+            let line_total = unit_price_cents
+                .checked_mul(qty)
+                .ok_or(LocalStoreError::InvalidInput("Line total overflow"))?;
+
+            let order = store
+                .state
+                .orders
+                .get_mut(order_id)
+                .ok_or(LocalStoreError::NotFound("Order not found"))?;
+            if order.status != OrderStatus::Open {
+                return Err(LocalStoreError::Conflict("Order is no longer editable"));
+            }
+            let line_idx = order.items.len() + 1;
+            let line_item = OrderLineItem {
+                id: format!("{order_id}-line-{line_idx}"),
+                menu_item_id,
+                name,
+                quantity: qty,
+                unit_price_cents,
+                line_total_cents: line_total,
+                station: resolved_station,
+                seat: seat.max(1),
+                course: course.max(1),
             };
-
-        let line_total = unit_price_cents
-            .checked_mul(qty)
-            .ok_or(LocalStoreError::InvalidInput("Line total overflow"))?;
-
-        let order = self
-            .state
-            .orders
-            .get_mut(order_id)
-            .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        let line_idx = order.items.len() + 1;
-        let line_item = OrderLineItem {
-            id: format!("{order_id}-line-{line_idx}"),
-            menu_item_id,
-            name,
-            quantity: qty,
-            unit_price_cents,
-            line_total_cents: line_total,
-            station: resolved_station,
-            seat: seat.max(1),
-            course: course.max(1),
-        };
-        order.items.push(line_item.clone());
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
-        self.save()?;
-        Ok(line_item)
+            order.items.push(line_item.clone());
+            order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
+            order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
+            order.total_cents = order.subtotal_cents + order.tax_cents;
+            Ok(line_item)
+        })
     }
 
     pub fn create_order(
@@ -1172,9 +1235,7 @@ impl LocalStore {
         table_number: String,
         items_input: Vec<(String, i64, u32, u32)>,
     ) -> Result<OrderRecord, LocalStoreError> {
-        let order = self.stage_order(order_id, table_number, items_input)?;
-        self.save()?;
-        Ok(order)
+        self.commit_mutation(|store| store.stage_order(order_id, table_number, items_input))
     }
 
     fn stage_order(
@@ -1231,7 +1292,11 @@ impl LocalStore {
         let total_cents = subtotal_cents.checked_add(tax_cents)
             .ok_or(LocalStoreError::InvalidInput("Order total overflow"))?;
 
+        if self.state.drawer.closed {
+            return Err(LocalStoreError::Conflict("Drawer is closed"));
+        }
         let order = OrderRecord {
+            shift_id: self.state.drawer.id.clone(),
             id: id.clone(),
             site_id: self.state.site_id,
             table_number,
@@ -1255,9 +1320,7 @@ impl LocalStore {
         &mut self,
         order_id: &str,
     ) -> Result<Vec<KitchenTicket>, LocalStoreError> {
-        let tickets = self.stage_kitchen_send(order_id)?;
-        self.save()?;
-        Ok(tickets)
+        self.commit_mutation(|store| store.stage_kitchen_send(order_id))
     }
 
     fn stage_kitchen_send(&mut self, order_id: &str) -> Result<Vec<KitchenTicket>, LocalStoreError> {
@@ -1272,13 +1335,18 @@ impl LocalStore {
                 "Cannot send empty order to kitchen",
             ));
         }
-        let was_already_sent = order.status == OrderStatus::Sent;
+        match order.status {
+            OrderStatus::Paid | OrderStatus::Voided => return Err(LocalStoreError::Conflict("Order is closed")),
+            OrderStatus::Sent => return Ok(self.state.tickets.values()
+                .filter(|ticket| ticket.order_id == order_id).cloned().collect()),
+            OrderStatus::Open => {}
+        }
         order.status = OrderStatus::Sent;
         let table = order.table_number.clone();
         let order_items = order.items.clone();
 
         // Deplete recipe pantry inventory once per order lifecycle
-        if !was_already_sent {
+        {
             for item in &order_items {
                 let recipe = recipe_for_menu_item(&item.menu_item_id);
                 for (pantry_id, qty_per_serving) in recipe {
@@ -1299,6 +1367,7 @@ impl LocalStore {
         }
 
         let mut created = Vec::new();
+        let fired_at_unix = pacing::clock_seconds();
         for (station, station_items) in by_station {
             let ticket_id = format!("tkt-{order_id}-{station}");
             let ticket = KitchenTicket {
@@ -1308,6 +1377,8 @@ impl LocalStore {
                 station,
                 status: TicketStatus::Fired,
                 items: station_items,
+                fired_at_unix,
+                bumped_at_unix: None,
             };
             self.state.tickets.insert(ticket_id, ticket.clone());
             created.push(ticket);
@@ -1315,7 +1386,7 @@ impl LocalStore {
         Ok(created)
     }
 
-    fn commit_cloud_mutation<T>(
+    fn commit_mutation<T>(
         &mut self,
         mutate: impl FnOnce(&mut Self) -> Result<T, LocalStoreError>,
     ) -> Result<T, LocalStoreError> {
@@ -1351,7 +1422,7 @@ impl LocalStore {
 
         let order_id = format!("online-{}", relayed.external_order_id);
         let items = relayed.items.into_iter().map(|item| (item.menu_item_id, item.quantity, 1, 1)).collect();
-        self.commit_cloud_mutation(|store| {
+        self.commit_mutation(|store| {
             store.stage_order(
                 Some(order_id.clone()),
                 format!("Online ({})", relayed.customer_name),
@@ -1408,20 +1479,25 @@ impl LocalStore {
     }
 
     pub fn bump_ticket(&mut self, ticket_id: &str) -> Result<KitchenTicket, LocalStoreError> {
-        let ticket = self
-            .state
-            .tickets
-            .get_mut(ticket_id)
-            .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
-        ticket.status = TicketStatus::Bumped;
-        let updated = ticket.clone();
-        self.state.sync_outbox.push(serde_json::json!({
-            "type": "kds.ticket.bumped",
-            "ticketId": updated.id,
-            "orderId": updated.order_id
-        }));
-        self.save()?;
-        Ok(updated)
+        self.commit_mutation(|store| {
+            let ticket = store
+                .state
+                .tickets
+                .get_mut(ticket_id)
+                .ok_or(LocalStoreError::NotFound("Ticket not found"))?;
+            if ticket.status == TicketStatus::Bumped {
+                return Ok(ticket.clone());
+            }
+            ticket.status = TicketStatus::Bumped;
+            ticket.bumped_at_unix = pacing::clock_seconds();
+            let updated = ticket.clone();
+            store.state.sync_outbox.push(serde_json::json!({
+                "type": "kds.ticket.bumped",
+                "ticketId": updated.id,
+                "orderId": updated.order_id
+            }));
+            Ok(updated)
+        })
     }
 
     fn ensure_order_has_no_split(&self, order_id: &str) -> Result<(), LocalStoreError> {
@@ -1501,6 +1577,7 @@ impl LocalStore {
         let previous_cash_sales = self.state.drawer.cash_sales_cents;
         let cash_sales = previous_cash_sales.checked_add(amount)
             .ok_or(LocalStoreError::InvalidInput("Drawer cash exceeds supported range"))?;
+        self.state.drawer.check_balance(cash_sales)?;
         let receipt = SeatCashReceipt {
             order_id: order_id.to_string(),
             order_revision: order_revision.to_string(),
@@ -1670,6 +1747,9 @@ impl LocalStore {
                     "Cash operation cannot be replayed for this order",
                 ));
             }
+            if self.state.cash_tenders.get(operation_id) != Some(&tendered_cents) {
+                return Err(LocalStoreError::Conflict("Cash tender differs or cannot be verified"));
+            }
             return self
                 .state
                 .orders
@@ -1685,6 +1765,9 @@ impl LocalStore {
             .orders
             .get_mut(order_id)
             .ok_or(LocalStoreError::NotFound("Order not found"))?;
+        if order.status == OrderStatus::Voided {
+            return Err(LocalStoreError::Conflict("Order is void"));
+        }
         if order.status == OrderStatus::Paid {
             return Err(LocalStoreError::Conflict("Order is already paid"));
         }
@@ -1697,6 +1780,7 @@ impl LocalStore {
         let previous_cash_sales = self.state.drawer.cash_sales_cents;
         let cash_sales = previous_cash_sales.checked_add(order.total_cents)
             .ok_or(LocalStoreError::InvalidInput("Drawer cash exceeds supported range"))?;
+        self.state.drawer.check_balance(cash_sales)?;
         order.paid_cents = order.total_cents;
         order.status = OrderStatus::Paid;
         let settled = order.clone();
@@ -1704,9 +1788,8 @@ impl LocalStore {
         self.state
             .applied_operations
             .insert(operation_id.to_string());
-        self.state
-            .cash_operation_orders
-            .insert(operation_id.to_string(), order_id.to_string());
+        self.state.cash_tenders.insert(operation_id.to_string(), tendered_cents);
+        self.state.cash_operation_orders.insert(operation_id.to_string(), order_id.to_string());
         self.state.sync_outbox.push(serde_json::json!({
             "type": "payment.cash.settled",
             "operationId": operation_id,
@@ -1718,6 +1801,7 @@ impl LocalStore {
             self.state.drawer.cash_sales_cents = previous_cash_sales;
             self.state.applied_operations.remove(operation_id);
             self.state.cash_operation_orders.remove(operation_id);
+            self.state.cash_tenders.remove(operation_id);
             self.state.sync_outbox.pop();
             return Err(error);
         }
@@ -1737,7 +1821,7 @@ impl LocalStore {
             }
             return Err(LocalStoreError::Conflict("Drawer was closed with a different count"));
         }
-        let expected = self.state.drawer.opening_cents + self.state.drawer.cash_sales_cents;
+        let expected = self.state.drawer.expected_cash();
         let previous_drawer = self.state.drawer.clone();
         self.state.drawer.closed = true;
         self.state.drawer.counted_cents = Some(counted_cents);
@@ -2382,7 +2466,7 @@ impl LocalStore {
             return Err(LocalStoreError::Conflict("Menu snapshot is stale or its base revision is missing"));
         }
 
-        self.commit_cloud_mutation(|store| {
+        self.commit_mutation(|store| {
             for id in snapshot.removed_ids {
                 store.state.menu.remove(&id);
             }
@@ -2681,30 +2765,76 @@ impl LocalStore {
         Ok(updated)
     }
 
-    // Z-Report & Cash Drawer Operations
-    pub fn get_z_report(&self) -> ZReportSummaryRecord {
-        if self.state.drawer.closed {
-            if let Some(existing) = self.state.z_reports.last() {
-                return existing.clone();
-            }
+    fn sealed_report(&self) -> Option<&ZReportSummaryRecord> {
+        self.state.z_reports.last().filter(|report| {
+            report.shift_id == self.state.drawer.id
+                || (report.shift_id.is_empty() && self.state.drawer.id == "drawer-default")
+        })
+    }
+
+    pub fn open_cash_shift(&mut self, id: String, opening: i64) -> Result<CashDrawerSession, LocalStoreError> {
+        if opening < 0 || id.is_empty() || id.len() > 80
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(LocalStoreError::InvalidInput("Invalid cash shift"));
         }
-        let gross_sales_cents: i64 = self.state.orders.values().map(|o| o.subtotal_cents).sum();
+        let current = &self.state.drawer;
+        if !current.closed && current.id == id && current.opening_cents == opening {
+            return Ok(current.clone());
+        }
+        if !current.closed || self.sealed_report().is_none() || id == "drawer-default"
+            || self.state.z_reports.iter().any(|r| r.shift_id == id)
+            || self.state.orders.values().any(|o| matches!(o.status, OrderStatus::Open | OrderStatus::Sent))
+        {
+            return Err(LocalStoreError::Conflict("Close the previous shift and use a new shift ID"));
+        }
+        self.commit_mutation(|store| {
+            let drawer = CashDrawerSession {
+                id, opening_cents: opening, cash_sales_cents: 0, closed: false,
+                counted_cents: None, variance_cents: None,
+                opened_at: crate::standalone::utc_now_iso8601(),
+                paid_in_cents: None, paid_out_cents: None,
+            };
+            store.state.drawer = drawer.clone();
+            store.record_outbox(serde_json::json!({"type":"drawer.opened","drawerId":drawer.id,"openingCents":opening}));
+            Ok(drawer)
+        })
+    }
+
+    // Only completed sales in this accounting shift contribute to revenue.
+    // Snapshots predating shift IDs belong to the initial drawer.
+    pub fn get_z_report(&self) -> ZReportSummaryRecord {
+        let drawer = &self.state.drawer;
+        if let Some(existing) = self.sealed_report() {
+            return existing.clone();
+        }
+        let current = self.state.orders.values().filter(|o| o.shift_id == drawer.id
+            || (o.shift_id.is_empty() && drawer.id == "drawer-default"));
+        let voids_count = current.clone().filter(|o| o.status == OrderStatus::Voided).count();
+        let paid = current.filter(|o| o.status == OrderStatus::Paid);
+        let order_count = paid.clone().count();
+        let gross_sales_cents: i64 = paid.clone().map(|o| o.subtotal_cents).sum();
+        let tax_collected_cents: i64 = paid.map(|o| o.tax_cents).sum();
         let net_sales_cents = gross_sales_cents;
-        let tax_collected_cents: i64 = self.state.orders.values().map(|o| o.tax_cents).sum();
-        let cash_sales_cents = self.state.drawer.cash_sales_cents;
-        let paid_total: i64 = self.state.orders.values().map(|o| o.paid_cents).sum();
-        let card_sales_cents = (paid_total - cash_sales_cents).max(0);
-        let tip_pool_cents = (paid_total - gross_sales_cents - tax_collected_cents).max(0);
-        let opening_drawer_cents = self.state.drawer.opening_cents;
-        let expected_cash_cents = opening_drawer_cents + cash_sales_cents;
+        let cash_sales_cents = drawer.cash_sales_cents;
+        let card_sales_cents = 0;
+        let tip_pool_cents = 0;
+        let opening_drawer_cents = drawer.opening_cents;
+        let expected_cash_cents = drawer.expected_cash();
+        let now = crate::standalone::utc_now_iso8601();
         let actual_cash_cents = self.state.drawer.counted_cents.unwrap_or(expected_cash_cents);
         let cash_variance_cents = actual_cash_cents - expected_cash_cents;
 
         ZReportSummaryRecord {
             id: format!("zrep-{}", Uuid::new_v4().as_simple()),
             site_id: self.state.site_id,
-            date: "2026-11-15".to_string(),
-            closed_at: "2026-11-15T23:59:59Z".to_string(),
+            date: now[..10].to_owned(),
+            closed_at: now,
+            opened_at: drawer.opened_at.clone(),
+            shift_id: drawer.id.clone(),
+            sequence: Some(self.state.z_reports.len() + 1),
+            paid_in_cents: drawer.paid_in_cents,
+            paid_out_cents: drawer.paid_out_cents,
             gross_sales_cents,
             discounts_cents: 0,
             net_sales_cents,
@@ -2716,8 +2846,8 @@ impl LocalStore {
             expected_cash_cents,
             actual_cash_cents,
             cash_variance_cents,
-            order_count: self.state.orders.len(),
-            voids_count: self.state.orders.values().filter(|o| o.status == OrderStatus::Voided).count(),
+            order_count,
+            voids_count,
             closed_by_staff_id: self.state.staff.first().map(|s| s.id.to_string()).unwrap_or_default(),
         }
     }
@@ -2728,7 +2858,10 @@ impl LocalStore {
             return Err(LocalStoreError::InvalidInput("Counted cents cannot be negative"));
         }
         if self.state.drawer.closed {
-            if let Some(existing) = self.state.z_reports.last() {
+            if self.state.drawer.counted_cents != Some(counted_cash_cents) {
+                return Err(LocalStoreError::Conflict("Drawer was closed with a different count"));
+            }
+            if let Some(existing) = self.sealed_report() {
                 return Ok(existing.clone());
             }
         }
@@ -2749,23 +2882,72 @@ impl LocalStore {
         Ok(report)
     }
 
-    pub fn drawer_movement(&mut self, amount_cents: i64) -> Result<CashDrawerSession, LocalStoreError> {
-        self.state.drawer.cash_sales_cents += amount_cents;
-        self.save()?;
-        Ok(self.state.drawer.clone())
+    pub(crate) fn check_close_shift(&self, id: Option<&str>) -> Result<(), LocalStoreError> {
+        self.check_shift(id)?;
+        if self.state.orders.values().any(|o| matches!(o.status, OrderStatus::Open | OrderStatus::Sent)) {
+            return Err(LocalStoreError::Conflict("Settle or void outstanding orders before close"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_shift(&self, id: Option<&str>) -> Result<(), LocalStoreError> {
+        // Requests from the single-drawer protocol can only target that first shift.
+        if id.unwrap_or("drawer-default") != self.state.drawer.id {
+            return Err(LocalStoreError::Conflict("Cash shift changed"));
+        }
+        Ok(())
+    }
+
+    pub fn drawer_movement(
+        &mut self, operation: &str, amount_cents: i64, reason: &str,
+    ) -> Result<CashDrawerSession, LocalStoreError> {
+        if operation.trim().is_empty() || operation.len() > 128 || reason.len() > 512 {
+            return Err(LocalStoreError::InvalidInput("Invalid drawer movement"));
+        }
+        if let Some(receipt) = self.state.movement_receipts.get(operation) {
+            if receipt.drawer.id != self.state.drawer.id
+                || receipt.amount_cents != amount_cents || receipt.reason != reason
+            {
+                return Err(LocalStoreError::Conflict("Different drawer movement"));
+            }
+            return Ok(receipt.drawer.clone());
+        }
+        if self.state.drawer.closed {
+            return Err(LocalStoreError::Conflict("Drawer is closed"));
+        }
+        self.commit_mutation(|store| {
+            let d = &mut store.state.drawer;
+            let slot = if amount_cents >= 0 { &mut d.paid_in_cents } else { &mut d.paid_out_cents };
+            *slot = Some(amount_cents.checked_abs().and_then(|n| slot.unwrap_or(0).checked_add(n))
+                .ok_or(LocalStoreError::InvalidInput("Movement exceeds supported range"))?);
+            d.check_balance(d.cash_sales_cents)?;
+            let drawer = d.clone();
+            store.state.movement_receipts.insert(operation.to_owned(), MovementReceipt {
+                amount_cents, reason: reason.to_owned(), drawer: drawer.clone(),
+            });
+            store.record_outbox(serde_json::json!({
+                "type":"drawer.movement", "drawerId":drawer.id,
+                "operationId":operation, "amountCents":amount_cents
+            }));
+            Ok(drawer)
+        })
     }
 
     pub fn void_order(&mut self, order_id: &str) -> Result<OrderRecord, LocalStoreError> {
-        self.ensure_order_has_no_split(order_id)?;
-        let order = self
-            .state
-            .orders
-            .get_mut(order_id)
-            .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        order.status = OrderStatus::Voided;
-        let result = order.clone();
-        self.save()?;
-        Ok(result)
+        self.commit_mutation(|store| {
+            store.ensure_order_has_no_split(order_id)?;
+            let order = store
+                .state
+                .orders
+                .get_mut(order_id)
+                .ok_or(LocalStoreError::NotFound("Order not found"))?;
+            if matches!(order.status, OrderStatus::Paid | OrderStatus::Voided) {
+                return Err(LocalStoreError::Conflict("Order is no longer editable"));
+            }
+            order.status = OrderStatus::Voided;
+            let result = order.clone();
+            Ok(result)
+        })
     }
 
     pub fn void_order_item(
@@ -2773,32 +2955,36 @@ impl LocalStore {
         order_id: &str,
         item_id: &str,
     ) -> Result<OrderRecord, LocalStoreError> {
-        self.ensure_order_has_no_split(order_id)?;
-        let order = self
-            .state
-            .orders
-            .get_mut(order_id)
-            .ok_or(LocalStoreError::NotFound("Order not found"))?;
-        let pos = order
-            .items
-            .iter()
-            .position(|i| i.id == item_id || i.menu_item_id == item_id)
-            .ok_or(LocalStoreError::NotFound("Order line item not found"))?;
-        order.items.remove(pos);
-        order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
-        order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
-        order.total_cents = order.subtotal_cents + order.tax_cents;
-        let updated = order.clone();
-        self.record_outbox(serde_json::json!({
-            "type": "order.item.voided",
-            "orderId": order_id,
-            "itemId": item_id,
-            "subtotalCents": updated.subtotal_cents,
-            "taxCents": updated.tax_cents,
-            "totalCents": updated.total_cents
-        }));
-        self.save()?;
-        Ok(updated)
+        self.commit_mutation(|store| {
+            store.ensure_order_has_no_split(order_id)?;
+            let order = store
+                .state
+                .orders
+                .get_mut(order_id)
+                .ok_or(LocalStoreError::NotFound("Order not found"))?;
+            if order.status != OrderStatus::Open {
+                return Err(LocalStoreError::Conflict("Order is no longer editable"));
+            }
+            let pos = order
+                .items
+                .iter()
+                .position(|i| i.id == item_id || i.menu_item_id == item_id)
+                .ok_or(LocalStoreError::NotFound("Order line item not found"))?;
+            order.items.remove(pos);
+            order.subtotal_cents = order.items.iter().map(|i| i.line_total_cents).sum();
+            order.tax_cents = (order.subtotal_cents * 825 + 5000) / 10_000;
+            order.total_cents = order.subtotal_cents + order.tax_cents;
+            let updated = order.clone();
+            store.record_outbox(serde_json::json!({
+                "type": "order.item.voided",
+                "orderId": order_id,
+                "itemId": item_id,
+                "subtotalCents": updated.subtotal_cents,
+                "taxCents": updated.tax_cents,
+                "totalCents": updated.total_cents
+            }));
+            Ok(updated)
+        })
     }
 
     // Displays
@@ -3732,3 +3918,6 @@ mod tests {
         assert!(bps > 0 && bps < 10000);
     }
 }
+
+#[cfg(test)]
+mod cos01;
