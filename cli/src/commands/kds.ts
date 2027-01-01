@@ -147,7 +147,8 @@ kdsCommand
   .action(async (opts) => {
     try {
       const res: any = await apiGet('/v1/kds/pacing', opts.tenant);
-      const orders: any[] = Array.isArray(res) ? res : res.data ?? [];
+      const orders = Array.isArray(res) ? res : res?.data;
+      if (!Array.isArray(orders)) throw new Error('Pacing data unavailable');
       if (orders.length === 0) {
         console.log(chalk.green('\nNo active multi-course orders on the line.\n'));
         return;
@@ -160,12 +161,14 @@ kdsCommand
               ? chalk.bold.red('URGENT (15m+)')
               : o.pacingAlert === 'warning'
                 ? chalk.bold.yellow('WARNING (12m+)')
-                : chalk.green('NORMAL');
+                : o.pacingAlert === 'normal' ? chalk.green('NORMAL') : 'UNKNOWN';
           return [
             o.orderId.slice(0, 8),
             o.tableNumber ? `Table ${o.tableNumber}` : 'Walk-in',
             o.c1Status.toUpperCase(),
-            `${Math.floor(o.c1ElapsedSeconds / 60)}m ${o.c1ElapsedSeconds % 60}s`,
+            Number.isSafeInteger(o.c1ElapsedSeconds) && o.c1ElapsedSeconds >= 0
+              ? `${Math.floor(o.c1ElapsedSeconds / 60)}m ${o.c1ElapsedSeconds % 60}s`
+              : 'Unknown',
             o.c2Status.toUpperCase(),
             alertChalk,
           ];

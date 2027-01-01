@@ -34,6 +34,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod display_access;
+
 struct InnerState {
     store: LocalStore,
     cloud: CloudBridge,
@@ -42,7 +44,6 @@ struct InnerState {
     cloud_relay_token_digest: Option<[u8; 32]>,
     pin_throttles: HashMap<String, PinThrottleState>,
     sessions: HashMap<String, StandaloneSession>,
-    ticket_timestamps: HashMap<String, String>,
     registered_displays: HashMap<String, Value>,
 }
 
@@ -62,14 +63,18 @@ struct StandaloneSession {
 }
 
 impl InnerState {
-    fn authenticate_bearer_session(&mut self, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    fn bearer_key(headers: &HeaderMap) -> Result<String, ApiError> {
         let token = headers.get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
             .map(|(_, token)| token)
             .ok_or(LocalStoreError::Unauthorized)?;
-        let key = sha256_hex(token);
+        Ok(sha256_hex(token))
+    }
+
+    fn authenticate_bearer_session(&mut self, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+        let key = Self::bearer_key(headers)?;
         let session = self.sessions.get(&key).ok_or(LocalStoreError::Unauthorized)?;
         if Instant::now() < session.expires_at {
             if let Some(staff) = self.store.staff_by_id(session.staff_id) {
@@ -236,11 +241,12 @@ fn unix_secs_to_iso8601(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-fn utc_now_iso8601() -> String {
+pub(crate) fn utc_now_iso8601() -> String {
     unix_secs_to_iso8601(unix_now())
 }
 
 async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
+    let display_request = req.uri().path().starts_with("/v1/displays");
     let origin = req.headers().get(header::ORIGIN).filter(|origin| {
         origin.to_str().is_ok_and(|origin| {
             matches!(origin, "http://127.0.0.1" | "http://localhost"
@@ -258,6 +264,9 @@ async fn cors_layer(req: Request<axum::body::Body>, next: Next) -> Response {
         next.run(req).await
     };
     let headers = res.headers_mut();
+    if display_request {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    }
     headers.append(header::VARY, HeaderValue::from_static("Origin"));
     if let Some(origin) = origin {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
@@ -302,6 +311,7 @@ fn serialize_order_for_ui(order: &OrderRecord) -> Value {
         "id": order.id,
         "siteId": order.site_id,
         "tenant_id": order.site_id,
+        "shiftId": order.shift_id,
         "tableNumber": order.table_number,
         "table_number": order.table_number,
         "status": order.status,
@@ -318,7 +328,11 @@ fn serialize_order_for_ui(order: &OrderRecord) -> Value {
     })
 }
 
-fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket, timestamp: &str) -> Value {
+fn serialize_ticket_for_ui(site_id: Uuid, ticket: &KitchenTicket) -> Value {
+    ticket_view(site_id, ticket, ticket.recorded_fire().map(unix_secs_to_iso8601))
+}
+
+fn ticket_view(site_id: Uuid, ticket: &KitchenTicket, timestamp: Option<String>) -> Value {
     let status_str = match ticket.status {
         TicketStatus::Queued => "queued",
         TicketStatus::Fired => "cooking",
@@ -384,7 +398,6 @@ impl StandaloneService {
                     .map(|value| Sha256::digest(value.as_bytes()).into()),
                 pin_throttles: HashMap::new(),
                 sessions: HashMap::new(),
-                ticket_timestamps: HashMap::new(),
                 registered_displays: HashMap::new(),
             })),
         })
@@ -413,8 +426,11 @@ impl StandaloneService {
             .route("/v1/orders/{id}/items", post(add_order_line_item))
             .route("/v1/orders/{id}/send", patch(send_order).post(send_order))
             .route("/v1/kds/tickets", get(list_tickets))
+            .route("/v1/kds/session/revoke", post(revoke_kitchen_session))
+            .route("/v1/kds/stations/{id}/analytics", get(station_analytics))
             .route("/v1/kds/tickets/{id}/bump", post(bump_ticket).patch(bump_ticket))
             .route("/v1/payments/cash", post(settle_cash))
+            .route("/v1/drawers/shifts", post(open_cash_shift))
             .route("/v1/drawers/close", post(close_drawer))
             .route("/v1/tips/calculate", post(calculate_tips))
             .route("/v1/admin/menu/items", get(list_admin_menu_items))
@@ -492,7 +508,7 @@ impl StandaloneService {
             .route("/v1/displays/session", get(display_session_native_handler))
             .route("/v1/displays/heartbeat", post(display_heartbeat_native_handler))
             .route("/v1/displays/projection", get(display_projection_native_handler))
-            .route("/v1/displays/pair", post(pair_display_handler))
+            .route("/v1/displays/pair", post(display_access::pair_display_handler))
             .route("/v1/displays/launcher-config", get(launcher_config_native_handler))
             .route("/v1/displays/bump", post(displays_bump_native_handler))
             .route("/v1/displays/{id}", patch(update_display_native_handler).delete(delete_display_native_handler))
@@ -1058,11 +1074,12 @@ async fn list_menu_items_native(State(svc): State<StandaloneService>) -> ApiRepl
     ok(StatusCode::OK, json!(rows))
 }
 
-async fn list_orders(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc
+async fn list_orders(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let rows: Vec<Value> = guard
         .store
         .list_orders()
@@ -1073,13 +1090,14 @@ async fn list_orders(State(svc): State<StandaloneService>) -> ApiReply {
 }
 
 async fn get_order_by_id(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    let guard = svc
+    let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let order = guard
         .store
         .get_order(&id)
@@ -1113,13 +1131,14 @@ struct CreateOrderBody {
 }
 
 async fn create_order(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<CreateOrderBody>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let tuples = body
         .items
         .into_iter()
@@ -1151,7 +1170,7 @@ struct AddLineItemBody {
 }
 
 async fn add_order_line_item(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<AddLineItemBody>,
 ) -> ApiReply {
@@ -1159,6 +1178,7 @@ async fn add_order_line_item(
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let line = guard.store.add_line_item(
         &id,
         body.menu_item_id,
@@ -1186,53 +1206,18 @@ async fn add_order_line_item(
     )
 }
 
-fn record_ticket_timestamp(guard: &mut InnerState, ticket_id: &str, now_iso: &str) -> String {
-    if let Some(existing) = guard.ticket_timestamps.get(ticket_id) {
-        return existing.clone();
-    }
-    if guard.ticket_timestamps.len() >= 4096 {
-        let active_ids: BTreeSet<String> = guard
-            .store
-            .list_tickets(None)
-            .into_iter()
-            .map(|t| t.id)
-            .collect();
-        guard.ticket_timestamps.retain(|id, _| active_ids.contains(id));
-        if guard.ticket_timestamps.len() >= 4096 {
-            if let Some(oldest_key) = guard
-                .ticket_timestamps
-                .iter()
-                .min_by(|a, b| a.1.cmp(b.1))
-                .map(|(k, _)| k.clone())
-            {
-                guard.ticket_timestamps.remove(&oldest_key);
-            }
-        }
-    }
-    guard
-        .ticket_timestamps
-        .insert(ticket_id.to_owned(), now_iso.to_owned());
-    now_iso.to_owned()
-}
-
 async fn send_order(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let site_id = guard.store.site_id();
     let tickets = guard.store.send_order_to_kitchen(&id)?;
-    let now_iso = utc_now_iso8601();
-    let ui_tickets: Vec<Value> = tickets
-        .iter()
-        .map(|t| {
-            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
-            serialize_ticket_for_ui(site_id, t, &ts)
-        })
-        .collect();
+    let ui_tickets: Vec<Value> = tickets.iter().map(|t| serialize_ticket_for_ui(site_id, t)).collect();
     ok(StatusCode::OK, json!({ "orderId": id, "tickets": ui_tickets }))
 }
 
@@ -1241,46 +1226,63 @@ struct StationQuery {
     station: Option<String>,
 }
 
+async fn revoke_kitchen_session(
+    State(svc): State<StandaloneService>, headers: HeaderMap,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
+    // Only the authenticated bearer is a target, never a caller-supplied staff
+    // or session ID. Keep authorization and removal under the same site lock.
+    let key = InnerState::bearer_key(&headers)?;
+    guard.sessions.remove(&key).ok_or(LocalStoreError::Unauthorized)?;
+    ok(StatusCode::OK, json!({ "revoked": true }))
+}
+
+async fn station_analytics(
+    State(svc): State<StandaloneService>, headers: HeaderMap,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
+    // Pacing samples alone cannot satisfy the full station analytics contract.
+    Err(ApiError(
+        StatusCode::NOT_IMPLEMENTED,
+        "STATION_ANALYTICS_UNAVAILABLE",
+        "Station analytics unavailable on this server.".into(),
+    ))
+}
+
 async fn list_tickets(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Query(q): Query<StationQuery>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     let site_id = guard.store.site_id();
-    let now_iso = utc_now_iso8601();
     let raw_tickets = guard.store.list_tickets(q.station.as_deref());
-    let tickets: Vec<Value> = raw_tickets
-        .iter()
-        .map(|t| {
-            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
-            serialize_ticket_for_ui(site_id, t, &ts)
-        })
-        .collect();
+    let tickets: Vec<Value> = raw_tickets.iter().map(|t| serialize_ticket_for_ui(site_id, t)).collect();
     ok(StatusCode::OK, json!(tickets))
 }
 
 async fn bump_ticket(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     let site_id = guard.store.site_id();
     let bumped = guard.store.bump_ticket(&id)?;
-    let ts = guard
-        .ticket_timestamps
-        .remove(&bumped.id)
-        .unwrap_or_else(utc_now_iso8601);
-    ok(StatusCode::OK, serialize_ticket_for_ui(site_id, &bumped, &ts))
+    ok(StatusCode::OK, serialize_ticket_for_ui(site_id, &bumped))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CashSettleBody {
     operation_id: String,
     order_id: String,
@@ -1288,13 +1290,14 @@ struct CashSettleBody {
 }
 
 async fn settle_cash(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<CashSettleBody>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let order =
         guard
             .store
@@ -1302,15 +1305,44 @@ async fn settle_cash(
     ok(StatusCode::OK, serialize_order_for_ui(&order))
 }
 
-fn require_payment_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
-    let staff = state.authenticate_bearer_session(headers)?;
-    if staff.role.is_management_or_supervisor()
-        || matches!(staff.role, StaffRole::Server | StaffRole::Bartender)
-    {
-        Ok(staff)
-    } else {
-        Err(LocalStoreError::Forbidden("Payment authorization required").into())
+enum Access {
+    Cash,
+    Kitchen,
+    Manager,
+}
+
+fn authorize_station(state: &mut InnerState, headers: &HeaderMap, access: Access) -> Result<StaffMember, ApiError> {
+    if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
+        return Err(LocalStoreError::Unauthorized.into());
     }
+    let staff = state.authenticate_bearer_session(headers)?;
+    require_station_site(state, headers)?;
+    let permitted = matches!(staff.role, StaffRole::Owner | StaffRole::Manager)
+        || match access {
+            Access::Cash => matches!(staff.role, StaffRole::Server | StaffRole::Bartender | StaffRole::Supervisor),
+            Access::Kitchen => matches!(staff.role, StaffRole::Cook | StaffRole::Prep | StaffRole::Supervisor),
+            Access::Manager => false,
+        };
+    if !permitted {
+        return Err(LocalStoreError::Forbidden("Station access denied").into());
+    }
+    Ok(staff)
+}
+
+fn require_station_site(state: &InnerState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let site = headers.get("x-tenant-id").and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<Uuid>().ok());
+    if !state.store.is_setup_completed() || state.store.site_id().is_nil()
+        || headers.contains_key("x-site-id") || headers.get_all("x-tenant-id").iter().count() != 1
+        || site != Some(state.store.site_id())
+    {
+        return Err(LocalStoreError::Forbidden("Station access denied").into());
+    }
+    Ok(())
+}
+
+fn require_payment_staff(state: &mut InnerState, headers: &HeaderMap) -> Result<StaffMember, ApiError> {
+    authorize_station(state, headers, Access::Cash)
 }
 
 #[derive(Deserialize)]
@@ -1433,17 +1465,40 @@ async fn cancel_seat_split_handler(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CloseDrawerBody {
+    #[serde(rename = "shiftId")]
+    shift_id: Option<String>,
     counted_cents: i64,
 }
 
-async fn close_drawer(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenCashShift {
+    shift_id: String,
+    opening_cents: i64,
+}
+
+// Logical cash shift only. Never pulse an attached drawer.
+async fn open_cash_shift(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
+    Json(body): Json<OpenCashShift>,
+) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
+    let drawer = guard.store.open_cash_shift(body.shift_id, body.opening_cents)?;
+    ok(StatusCode::OK, json!(drawer))
+}
+
+async fn close_drawer(
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<CloseDrawerBody>,
 ) -> ApiReply {
     let mut guard = svc
         .inner
         .lock()
         .map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
+    guard.store.check_close_shift(body.shift_id.as_deref())?;
     let drawer = guard.store.close_drawer(body.counted_cents)?;
     ok(StatusCode::OK, json!(drawer))
 }
@@ -1663,17 +1718,19 @@ async fn update_admin_menu_item(
     ok(StatusCode::OK, json!({ "ok": true, "data": updated }))
 }
 
-async fn list_86_items_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_86_items_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     let items = guard.store.list_86_items();
     ok(StatusCode::OK, json!({ "ok": true, "data": items }))
 }
 
 async fn toggle_86_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     let item = guard.store.toggle_item_86(&id)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": item }))
 }
@@ -1684,11 +1741,12 @@ struct Set86CountBody {
 }
 
 async fn set_86_count_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Set86CountBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     let available = body.count.map(|c| c > 0).unwrap_or(false);
     let item = guard.store.set_item_available(&id, available)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": item }))
@@ -1770,68 +1828,77 @@ async fn update_staff_handler(
         }).await
 }
 
-async fn list_pantry_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_pantry_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let items = guard.store.list_pantry_items();
     ok(StatusCode::OK, json!({ "ok": true, "data": items }))
 }
 
-async fn list_purchase_orders_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_purchase_orders_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let pos = guard.store.list_purchase_orders();
     ok(StatusCode::OK, json!({ "ok": true, "data": pos }))
 }
 
 async fn create_purchase_order_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<PurchaseOrderRecord>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let po = guard.store.create_purchase_order(body)?;
     ok(StatusCode::CREATED, json!({ "ok": true, "data": po }))
 }
 
 async fn approve_po_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let po = guard.store.update_po_status(&id, "approved")?;
     ok(StatusCode::OK, json!({ "ok": true, "data": po }))
 }
 
 async fn send_po_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let po = guard.store.update_po_status(&id, "sent")?;
     ok(StatusCode::OK, json!({ "ok": true, "data": po }))
 }
 
 async fn delete_po_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     guard.store.delete_purchase_order(&id)?;
     ok(StatusCode::OK, json!({ "ok": true }))
 }
 
-async fn list_vendors_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_vendors_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let vendors = guard.store.list_vendors();
     ok(StatusCode::OK, json!({ "ok": true, "data": vendors }))
 }
 
-async fn list_purchasing_items_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn list_purchasing_items_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let pantry = guard.store.list_pantry_items();
     ok(StatusCode::OK, json!({ "ok": true, "data": pantry }))
 }
 
-async fn get_order_guide_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn get_order_guide_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let vendors = guard.store.list_vendors();
     let pantry = guard.store.list_pantry_items();
     ok(StatusCode::OK, json!({
@@ -1843,8 +1910,9 @@ async fn get_order_guide_handler(State(svc): State<StandaloneService>) -> ApiRep
     }))
 }
 
-async fn suggested_order_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn suggested_order_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let pantry = guard.store.list_pantry_items();
     let suggested: Vec<_> = pantry
         .into_iter()
@@ -1867,8 +1935,9 @@ async fn suggested_order_handler(State(svc): State<StandaloneService>) -> ApiRep
     ok(StatusCode::OK, json!({ "ok": true, "data": suggested }))
 }
 
-async fn split_mrp_optimizer_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn split_mrp_optimizer_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let vendors = guard.store.list_vendors();
     let pantry = guard.store.list_pantry_items();
     let mut split_allocations = serde_json::Map::new();
@@ -1909,11 +1978,12 @@ fn format_z_report_payload(
     };
     json!({
         "id": report.id,
-        "zReportNumber": "Z-NATIVE-001",
+        "zReportNumber": format!("Z-NATIVE-{:03}", report.sequence.unwrap_or(1)),
+        "shiftId": report.shift_id,
         "tenantId": report.site_id,
         "date": report.date,
         "status": status,
-        "openedAt": report.date,
+        "openedAt": report.opened_at,
         "closedAt": if status == "closed" { Some(&report.closed_at) } else { None },
         "createdAt": report.closed_at,
         "grossSalesCents": report.gross_sales_cents,
@@ -1981,8 +2051,8 @@ fn format_z_report_payload(
         "cashReconciliation": {
             "openingFloatCents": report.opening_drawer_cents,
             "cashSalesCents": report.cash_sales_cents,
-            "paidInCents": 0,
-            "paidOutCents": 0,
+            "paidInCents": report.paid_in_cents.unwrap_or(0),
+            "paidOutCents": report.paid_out_cents.unwrap_or(0),
             "expectedInDrawerCents": report.expected_cash_cents,
             "actualCountedCents": report.actual_cash_cents,
             "overShortCents": report.cash_variance_cents
@@ -2013,8 +2083,9 @@ fn format_z_report_payload(
     })
 }
 
-async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn get_z_report_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let report = guard.store.get_z_report();
     let status = if guard.store.is_drawer_closed() { "closed" } else { "open" };
     let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
@@ -2023,6 +2094,8 @@ async fn get_z_report_handler(State(svc): State<StandaloneService>) -> ApiReply 
 
 #[derive(Deserialize)]
 struct CloseZReportBody {
+    #[serde(rename = "shiftId")]
+    shift_id: Option<String>,
     #[serde(default, alias = "staffId", alias = "managerPin", alias = "manager_pin", deserialize_with = "pin_field")]
     staff_id: String,
     #[serde(alias = "actualCashCountedCents", alias = "countedCashCents")]
@@ -2030,14 +2103,17 @@ struct CloseZReportBody {
 }
 
 async fn close_z_report_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CloseZReportBody>,
 ) -> ApiReply {
     if body.counted_cash_cents < 0 {
         return Err(LocalStoreError::InvalidInput("Counted cash must be non-negative").into());
     }
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Manager)?;
     with_verified_pin(&svc, client, &body.staff_id, PinRequirement::ManagerOrOwner, None, |guard, manager, _| {
+        authorize_station(guard, &headers, Access::Manager)?;
+        guard.store.check_close_shift(body.shift_id.as_deref())?;
         let report = guard.store.close_z_report(&manager.id.to_string(), body.counted_cash_cents)?;
         let closed_by_name = guard.store.staff_display_name(&report.closed_by_staff_id);
         ok(StatusCode::OK, format_z_report_payload(&report, "closed", closed_by_name.as_deref()))
@@ -2045,21 +2121,38 @@ async fn close_z_report_handler(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CheckoutBody {
-    order_id: String,
+    #[serde(alias = "orderId")]
+    order_id: Option<String>,
+    #[serde(alias = "amountCents")]
     amount_cents: i64,
+    #[serde(alias = "paymentMethod", alias = "method")]
     payment_method: Option<String>,
+    #[serde(alias = "operationId", alias = "idempotency_key")]
+    operation_id: Option<String>,
+}
+
+impl CheckoutBody {
+    fn settle(&self, store: &mut LocalStore, path_id: Option<&str>) -> Result<OrderRecord, ApiError> {
+        let id = path_id.or(self.order_id.as_deref()).ok_or(LocalStoreError::InvalidInput("Order ID required"))?;
+        if self.order_id.as_deref().is_some_and(|body_id| body_id != id)
+            || self.payment_method.as_deref().unwrap_or("cash") != "cash"
+        {
+            return Err(LocalStoreError::InvalidInput("Expected matching cash order").into());
+        }
+        Ok(store.settle_cash_order(self.operation_id.as_deref().unwrap_or_default(), id, self.amount_cents)?)
+    }
 }
 
 async fn checkout_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<CheckoutBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let method = body.payment_method.as_deref().unwrap_or("cash");
-    let op_id = format!("op-pay-{}", Uuid::new_v4().as_simple());
-    let order = guard.store.settle_cash_order(&op_id, &body.order_id, body.amount_cents)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": { "order": order, "status": "paid", "method": method } }))
+    authorize_station(&mut guard, &headers, Access::Cash)?;
+    let order = body.settle(&mut guard.store, None)?;
+    ok(StatusCode::OK, json!({ "ok": true, "data": { "order": order, "status": "paid", "method": "cash" } }))
 }
 
 async fn non_pilot_route() -> ApiReply {
@@ -2079,38 +2172,49 @@ struct CashCompBody {
 }
 
 async fn cash_comp_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     client: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<CashCompBody>,
 ) -> ApiReply {
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Manager)?;
     with_verified_pin(&svc, client, &body.manager_pin, PinRequirement::ManagerOrOwner, None, |guard, _, _| {
+        authorize_station(guard, &headers, Access::Manager)?;
         let order = guard.store.void_order(&body.order_id)?;
         ok(StatusCode::OK, json!({ "ok": true, "data": order, "reason": body.reason }))
     }).await
 }
 
 async fn void_order_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let order = guard.store.void_order(&id)?;
     ok(StatusCode::OK, json!({ "ok": true, "data": order }))
 }
 
 #[derive(Deserialize)]
 struct DrawerMovementBody {
+    #[serde(rename = "operationId", alias = "operation_id")]
+    operation_id: Option<String>,
+    #[serde(rename = "shiftId")]
+    shift_id: Option<String>,
     amount_cents: i64,
     #[serde(default)]
     reason: String,
 }
 
 async fn drawer_movement_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<DrawerMovementBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let session = guard.store.drawer_movement(body.amount_cents)?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
+    guard.store.check_shift(body.shift_id.as_deref())?;
+    let session = guard.store.drawer_movement(
+        body.operation_id.as_deref().unwrap_or_default(), body.amount_cents, &body.reason,
+    )?;
     ok(StatusCode::OK, json!({ "ok": true, "data": session, "reason": body.reason }))
 }
 
@@ -2131,10 +2235,11 @@ async fn verify_manager_pin_handler(
 }
 
 async fn sync_deltas_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
     let mut confirmed_ids = Vec::new();
     let mut failures = Vec::<Value>::new();
 
@@ -2169,6 +2274,25 @@ async fn sync_deltas_handler(
                     "id": delta_id,
                     "error": "Native offline finalize_payment only accepts cash"
                 }));
+                continue;
+            }
+            // The bearer and header authorize the station. A queued payment must
+            // also belong to this site and the order's current drawer shift.
+            let site = delta.get("tenant_id").and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok());
+            if site != Some(guard.store.site_id()) {
+                failures.push(json!({ "id": delta_id, "error": "Payment site mismatch" }));
+                continue;
+            }
+            let Some(shift) = payload.and_then(|p| p.get("shiftId")).and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty()) else {
+                failures.push(json!({ "id": delta_id, "error": "shiftId is required" }));
+                continue;
+            };
+            if guard.store.check_shift(Some(shift)).is_err()
+                || guard.store.get_order(order_id).is_some_and(|o| o.shift_id != shift)
+            {
+                failures.push(json!({ "id": delta_id, "error": "Cash shift changed" }));
                 continue;
             }
             let amount = payload
@@ -2255,23 +2379,15 @@ async fn create_tab_handler(
     ok(StatusCode::CREATED, json!({ "ok": true, "data": tab }))
 }
 
-async fn kds_pacing_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let tickets = guard.store.list_tickets(None);
-    let active_count = tickets.iter().filter(|t| t.status != TicketStatus::Bumped).count();
-    ok(StatusCode::OK, json!({
-        "ok": true,
-        "data": {
-            "activeTickets": active_count,
-            "averagePrepMinutes": 8.5,
-            "longestWaitMinutes": 12.0,
-            "pacingHealth": if active_count > 15 { "strained" } else { "smooth" }
-        }
-    }))
+async fn kds_pacing_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
+    Ok((StatusCode::OK, Json(guard.store.pacing())))
 }
 
-async fn food_cost_variance_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn food_cost_variance_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let report = guard.store.get_z_report();
     let (sales_cents, cost_cents, theo_bps) = guard.store.calculate_theoretical_food_cost();
 
@@ -2326,9 +2442,18 @@ async fn list_waste_handler(State(svc): State<StandaloneService>) -> ApiReply {
     ok(StatusCode::OK, json!({ "ok": true, "data": waste }))
 }
 
-async fn list_displays_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let displays = guard.store.list_displays();
+async fn list_displays_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
+    let displays: Vec<Value> = guard.store.list_displays().into_iter().map(|display| {
+        let active = guard.registered_displays.values().find(|d| d["pairedId"] == display.id);
+        let mut row = json!(display);
+        row["isPaired"] = json!(active.is_some());
+        for key in ["assignedMode", "assignedView"] {
+            row[key] = active.map(|d| d[key].clone()).unwrap_or_else(|| json!("unassigned"));
+        }
+        row
+    }).collect();
     ok(StatusCode::OK, json!({ "ok": true, "data": displays }))
 }
 
@@ -2343,25 +2468,11 @@ async fn discover_displays_handler(State(_svc): State<StandaloneService>) -> Api
 }
 
 #[derive(Deserialize)]
-struct DisplaySessionQuery {
-    token: Option<String>,
-}
-
-#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DisplayProjectionQuery {
     mode: Option<String>,
     view: Option<String>,
     brand: Option<String>,
-}
-
-fn generate_six_digit_code() -> String {
-    let mut buf = [0u8; 4];
-    if getrandom::fill(&mut buf).is_ok() {
-        let val = 100_000 + (u32::from_le_bytes(buf) % 900_000);
-        return format!("{val:06}");
-    }
-    let fallback = (unix_now() % 900_000) + 100_000;
-    format!("{fallback:06}")
 }
 
 async fn register_display_native_handler(
@@ -2389,21 +2500,23 @@ async fn register_display_native_handler(
                 let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
                 ta.cmp(tb)
             })
-            .or_else(|| {
-                guard.registered_displays.iter().min_by(|a, b| {
-                    let ta = a.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                    let tb = b.1.get("registeredAt").and_then(Value::as_str).unwrap_or("");
-                    ta.cmp(tb)
-                })
-            })
             .map(|(k, _)| k.clone());
         if let Some(key) = victim {
             guard.registered_displays.remove(&key);
+        } else {
+            return Err(LocalStoreError::Conflict("Display registry full").into());
         }
     }
     let device_id = format!("disp-reg-{}", Uuid::new_v4().as_simple());
     let device_token = opaque_token("cos_disp_")?;
-    let pairing_code = generate_six_digit_code();
+    let paired = guard.store.list_displays();
+    let pairing_code = (0..8).find_map(|_| {
+        let mut bytes = [0u8; 4];
+        getrandom::fill(&mut bytes).ok()?;
+        let code = format!("{:06}", 100_000 + u32::from_le_bytes(bytes) % 900_000);
+        (!paired.iter().any(|d| d.pairing_code == code)
+            && !guard.registered_displays.values().any(|d| d["pairingCode"] == code)).then_some(code)
+    }).ok_or(LocalStoreError::Storage)?;
     let hardware_model: String = body
         .as_ref()
         .and_then(|b| b.get("hardwareModel").and_then(Value::as_str))
@@ -2411,47 +2524,27 @@ async fn register_display_native_handler(
         .chars()
         .take(128)
         .collect();
-    let record = json!({
+    let mut record = json!({
         "deviceId": device_id,
-        "deviceToken": device_token,
+        "siteId": guard.store.site_id(),
         "pairingCode": pairing_code,
         "hardwareModel": hardware_model,
         "isPaired": false,
-        "assignedMode": "kitchen",
-        "assignedView": "all",
+        "assignedMode": null,
+        "assignedView": null,
         "configuration": { "brand": "amberos" },
         "registeredAt": utc_now_iso8601(),
     });
-    guard.registered_displays.insert(device_token, record.clone());
+    guard.registered_displays.insert(sha256_hex(&device_token), record.clone());
+    record["deviceToken"] = json!(device_token);
     ok(StatusCode::OK, json!({ "ok": true, "data": record }))
 }
 
 async fn display_session_native_handler(
-    State(svc): State<StandaloneService>,
-    Query(q): Query<DisplaySessionQuery>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
 ) -> ApiReply {
-    let token = q
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .ok_or(LocalStoreError::InvalidInput("Display token required"))?;
     let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let mut session = guard
-        .registered_displays
-        .get(token)
-        .cloned()
-        .ok_or(LocalStoreError::NotFound("Display session not found"))?;
-    if let Some(code) = session.get("pairingCode").and_then(Value::as_str).map(str::to_owned) {
-        if let Some(paired) = guard.store.list_displays().into_iter().find(|d| d.pairing_code == code && d.is_paired) {
-            if let Some(obj) = session.as_object_mut() {
-                obj.insert("isPaired".to_string(), json!(true));
-                obj.insert("deviceName".to_string(), json!(paired.name));
-                obj.insert("screenType".to_string(), json!(paired.screen_type));
-            }
-        }
-    }
-    ok(StatusCode::OK, json!({ "ok": true, "data": session }))
+    ok(StatusCode::OK, display_access::session(&guard, &headers)?.clone())
 }
 
 async fn display_heartbeat_native_handler(
@@ -2466,7 +2559,7 @@ async fn display_heartbeat_native_handler(
     let now_iso = utc_now_iso8601();
     if !token.is_empty() {
         if let Ok(mut guard) = svc.inner.lock() {
-            if let Some(entry) = guard.registered_displays.get_mut(&token) {
+            if let Some(entry) = guard.registered_displays.get_mut(&sha256_hex(&token)) {
                 if let Some(obj) = entry.as_object_mut() {
                     obj.insert("lastSeenAt".to_string(), json!(now_iso));
                 }
@@ -2487,20 +2580,15 @@ async fn display_heartbeat_native_handler(
 
 async fn display_projection_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     Query(q): Query<DisplayProjectionQuery>,
 ) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let site_id = guard.store.site_id();
-    let now_iso = utc_now_iso8601();
-    let station_filter = q.view.as_deref().filter(|v| !v.is_empty() && *v != "all" && *v != "expo");
-    let raw_tickets = guard.store.list_tickets(station_filter);
-    let tickets: Vec<Value> = raw_tickets
-        .iter()
-        .map(|t| {
-            let ts = record_ticket_timestamp(&mut guard, &t.id, &now_iso);
-            serialize_ticket_for_ui(site_id, t, &ts)
-        })
-        .collect();
+    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let tickets = match q.mode.as_deref() {
+        Some("kitchen") => display_access::kitchen_tickets(&guard, &headers, q.view.as_deref())?,
+        Some("guest" | "marketing" | "pickup" | "staff" | "manager") => Vec::new(),
+        _ => return Err(LocalStoreError::InvalidInput("Display mode required").into()),
+    };
     let menu = guard.store.list_menu();
     // Board-ready category grouping for the menu board + Cast receiver.
     // BTreeMap keeps category order deterministic across polls.
@@ -2526,29 +2614,15 @@ async fn display_projection_native_handler(
                 "mode": q.mode.unwrap_or_else(|| "kitchen".to_string()),
                 "view": q.view.unwrap_or_else(|| "all".to_string()),
                 "brand": q.brand.unwrap_or_else(|| "amberos".to_string()),
+                "activeCount": tickets.len(),
+                "readOnly": true,
                 "tickets": tickets,
                 "menu": menu,
                 "categories": categories,
-                "updatedAt": now_iso,
+                "updatedAt": utc_now_iso8601(),
             }
         }),
     )
-}
-
-#[derive(Deserialize)]
-struct PairDisplayBody {
-    pairing_code: String,
-    name: String,
-    screen_type: String,
-}
-
-async fn pair_display_handler(
-    State(svc): State<StandaloneService>,
-    Json(body): Json<PairDisplayBody>,
-) -> ApiReply {
-    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let disp = guard.store.pair_display(&body.pairing_code, &body.name, &body.screen_type)?;
-    ok(StatusCode::OK, json!({ "ok": true, "data": disp }))
 }
 
 async fn hardware_print_handler(
@@ -2599,9 +2673,10 @@ async fn hardware_print_handler(
 }
 
 async fn hardware_kick_drawer_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiReply {
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Cash)?;
     let body = body.map_or(Value::Null, |Json(body)| body);
     let pin_byte = u8::from(body["pin"].as_u64() == Some(5));
     send_esc_pos(&svc, &body, vec![0x1b, 0x70, pin_byte, 0x19, 0xfa]).await
@@ -3021,10 +3096,11 @@ async fn auth_device_token_handler(
 }
 
 async fn post_86_native_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Kitchen)?;
     if let Some(id) = body.get("itemId").or_else(|| body.get("id")).and_then(|v| v.as_str()) {
         if let Ok(item) = guard.store.toggle_item_86(id) {
             return ok(StatusCode::OK, json!(item));
@@ -3034,24 +3110,27 @@ async fn post_86_native_handler(
 }
 
 async fn hold_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Kitchen)?;
     ok(StatusCode::OK, json!({ "id": id, "status": "held", "course_hold_status": "held" }))
 }
 
 async fn fire_ticket_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Kitchen)?;
     ok(StatusCode::OK, json!({ "id": id, "status": "cooking", "course_hold_status": "fired" }))
 }
 
 async fn receive_po_native_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let po = guard.store.update_po_status(&id, "received")?;
     ok(StatusCode::OK, json!(po))
 }
@@ -3081,8 +3160,9 @@ async fn scale_recipe_native_handler(
     )
 }
 
-async fn sales_summary_native_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn sales_summary_native_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let report = guard.store.get_z_report();
     ok(
         StatusCode::OK,
@@ -3095,8 +3175,9 @@ async fn sales_summary_native_handler(State(svc): State<StandaloneService>) -> A
     )
 }
 
-async fn pantry_usage_native_handler(State(svc): State<StandaloneService>) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+async fn pantry_usage_native_handler(State(svc): State<StandaloneService>, headers: HeaderMap) -> ApiReply {
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let items: Vec<Value> = guard
         .store
         .list_pantry_items()
@@ -3191,10 +3272,11 @@ async fn tips_export_csv_native_handler() -> Response {
 }
 
 async fn void_order_item_native_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath((order_id, item_id)): AxumPath<(String, String)>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let order = guard.store.void_order_item(&order_id, &item_id)?;
     ok(
         StatusCode::OK,
@@ -3211,37 +3293,22 @@ async fn void_order_item_native_handler(
 }
 
 async fn pay_order_native_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
-    Json(body): Json<Value>,
+    Json(body): Json<CheckoutBody>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
-    let amount = body
-        .get("amount_cents")
-        .or_else(|| body.get("amountCents"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            guard
-                .store
-                .get_order(&order_id)
-                .map(|o| o.total_cents)
-                .unwrap_or(2000)
-        });
-    let op_id = body
-        .get("idempotency_key")
-        .or_else(|| body.get("operationId"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("op-pay-{}", Uuid::new_v4().as_simple()));
-    let order = guard.store.settle_cash_order(&op_id, &order_id, amount)?;
+    authorize_station(&mut guard, &headers, Access::Cash)?;
+    let order = body.settle(&mut guard.store, Some(&order_id))?;
     ok(StatusCode::OK, serialize_order_for_ui(&order))
 }
 
 async fn fire_course_native_handler(
-    State(_svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(order_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiReply {
+    authorize_station(&mut *svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?, &headers, Access::Cash)?;
     let course = body.get("course").and_then(|v| v.as_u64()).unwrap_or(2);
     ok(
         StatusCode::OK,
@@ -3254,17 +3321,18 @@ async fn fire_course_native_handler(
 }
 
 async fn get_drawer_by_id_native_handler(
-    State(svc): State<StandaloneService>,
+    State(svc): State<StandaloneService>, headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
-    let guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     let z = guard.store.get_z_report();
     ok(
         StatusCode::OK,
         json!({
             "id": id,
-            "status": "open",
-            "openingFloatCents": 20000,
+            "status": if guard.store.is_drawer_closed() { "closed" } else { "open" },
+            "openingFloatCents": z.opening_drawer_cents,
             "expectedCashCents": z.expected_cash_cents,
             "actualCashCents": z.actual_cash_cents
         }),
@@ -3409,16 +3477,21 @@ async fn launcher_config_native_handler(State(svc): State<StandaloneService>) ->
     )
 }
 
-async fn displays_bump_native_handler(Json(body): Json<Value>) -> ApiReply {
-    ok(StatusCode::OK, json!({ "bumped": true, "payload": body }))
+async fn displays_bump_native_handler() -> ApiReply {
+    Err(LocalStoreError::Forbidden("Read-only display. Use an authenticated kitchen station.").into())
 }
 
 async fn update_display_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
+    if body.get("assignedMode").is_some() || body.get("assignedView").is_some() || body.get("configuration").is_some() {
+        return Err(LocalStoreError::Conflict("Remove and pair again to change the station").into());
+    }
     let name = body
         .get("name")
         .and_then(|v| v.as_str())
@@ -3428,7 +3501,11 @@ async fn update_display_native_handler(
         .or_else(|| body.get("screenType"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let changes_scope = screen_type.is_some();
     let updated = guard.store.update_display(&id, name, screen_type)?;
+    if changes_scope {
+        guard.registered_displays.retain(|_, d| d["pairedId"] != id);
+    }
     ok(
         StatusCode::OK,
         json!({
@@ -3446,10 +3523,13 @@ async fn update_display_native_handler(
 
 async fn delete_display_native_handler(
     State(svc): State<StandaloneService>,
+    headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> ApiReply {
     let mut guard = svc.inner.lock().map_err(|_| ApiError::from(LocalStoreError::Storage))?;
+    authorize_station(&mut guard, &headers, Access::Manager)?;
     guard.store.delete_display(&id)?;
+    guard.registered_displays.retain(|_, d| d["pairedId"] != id);
     ok(StatusCode::OK, json!({ "id": id, "deleted": true }))
 }
 
@@ -5255,6 +5335,29 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    // Positive workflow fixtures use real setup and session verification.
+    // Keep the raw router for every denial test.
+    async fn configured(app: Router) -> Router {
+        let (status, _) = test_request(&app, "POST", "/v1/setup/complete",
+            Some(json!({"restaurantName":"Synthetic","ownerPin":"8492",
+                "loadSampleData":false,"connectSaasDemo":false})), None).await;
+        assert_eq!(status, StatusCode::OK);
+        app
+    }
+
+    async fn station_client(app: Router, pin: &str) -> Router {
+        let session = test_pin_session(&app, pin).await;
+        let site = HeaderValue::from_str(session["tenantId"].as_str().unwrap()).unwrap();
+        let auth = HeaderValue::from_str(&format!("Bearer {}",session["token"].as_str().unwrap())).unwrap();
+        app.layer(middleware::from_fn(move |mut req: Request<Body>, next: Next| {
+            req.headers_mut().insert("x-tenant-id", site.clone());
+            if !req.headers().contains_key(header::AUTHORIZATION) {
+                req.headers_mut().insert(header::AUTHORIZATION, auth.clone());
+            }
+            async move { next.run(req).await }
+        }))
+    }
+
     async fn test_request(
         app: &Router, method: &str, uri: &str, body: Option<Value>, token: Option<&str>,
     ) -> (StatusCode, Value) {
@@ -5388,8 +5491,8 @@ mod tests {
         let path = dir.path().join("menu.db");
         let site = Uuid::from_u128(777);
         let svc = StandaloneService::open(&path, site, "test-only-hmac-transition-secret".into()).unwrap();
-        let app = svc.clone().router();
-        let owner = test_pin_session(&app, "1234").await;
+        let app = station_client(configured(svc.clone().router()).await, "8492").await;
+        let owner = test_pin_session(&app, "8492").await;
         let token = owner["token"].as_str();
         let route = "/v1/menu/snapshot/apply";
         let snapshot = json!({
@@ -5483,7 +5586,7 @@ mod tests {
         svc.inner.lock().unwrap().store.update_settings(json!({
             "networkIp": addr.ip().to_string(), "networkPort": addr.port(),
         })).unwrap();
-        let app = svc.router();
+        let app = station_client(configured(svc.router()).await, "8492").await;
 
         for (uri, body, expected) in [
             ("/v1/orders/drawer/open", None, &b"\x1bp\x00\x19\xfa"[..]),
@@ -5513,8 +5616,8 @@ mod tests {
     #[tokio::test]
     async fn standalone_hardware_reports_loopback_and_manual_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        let app = StandaloneService::open(&dir.path().join("hardware.db"), Uuid::from_u128(49), "test".into())
-            .unwrap().router();
+        let app = station_client(configured(StandaloneService::open(&dir.path().join("hardware.db"), Uuid::from_u128(49), "test".into())
+            .unwrap().router()).await, "8492").await;
         let (status, body) = test_request(&app, "POST", "/v1/hardware/kick-drawer",
             Some(json!({"loopback": true})), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -5548,8 +5651,8 @@ mod tests {
     #[tokio::test]
     async fn pin_required_for_comp_and_device_token_and_failures_are_throttled() {
         let dir = tempfile::tempdir().unwrap();
-        let app = StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(44), "test".into())
-            .unwrap().router();
+        let app = station_client(configured(StandaloneService::open(&dir.path().join("auth.db"), Uuid::from_u128(44), "test".into())
+            .unwrap().router()).await, "8492").await;
         for (uri, body) in [
             ("/v1/payments/cash-comp", json!({"order_id": "irrelevant", "reason": "test"})),
             ("/v1/auth/device-token", json!({})),
@@ -5558,7 +5661,7 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN);
         }
         let (status, device) = test_request(&app, "POST", "/v1/auth/device-token",
-            Some(json!({"managerPin": "1234"})), None).await;
+            Some(json!({"managerPin": "8492"})), None).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(hex::decode(device["data"]["token"].as_str().unwrap()
             .strip_prefix("cos_dev_").unwrap()).unwrap().len(), 32);
@@ -5643,7 +5746,7 @@ mod tests {
         let site_id = Uuid::from_u128(999);
         let secret = "test-saas-bridge-signing-secret-key".to_string();
         let svc = StandaloneService::open(&dir.path().join("standalone.db"), site_id, secret.clone()).unwrap();
-        let app = svc.router();
+        let app = station_client(configured(svc.router()).await, "8492").await;
 
         // 1. PIN login
         let login_res = app
@@ -5653,7 +5756,7 @@ mod tests {
                     .method("POST")
                     .uri("/v1/auth/pin-login")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"pin":"1234"}"#))
+                    .body(Body::from(r#"{"pin":"8492"}"#))
                     .unwrap(),
             )
             .await
@@ -5749,7 +5852,7 @@ mod tests {
 
         {
             let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
-            let app = svc.router();
+            let app = station_client(configured(svc.router()).await, "8492").await;
 
             // 1. Create reservation, update its status, and cancel res-002
             let create_res = app
@@ -6114,7 +6217,7 @@ mod tests {
 
         {
             let svc = StandaloneService::open(&db_path, site_id, secret.clone()).unwrap();
-            let app = svc.clone().router();
+            let app = station_client(configured(svc.clone().router()).await, "8492").await;
 
             // 1. Create order
             let create_res = app
@@ -6166,8 +6269,10 @@ mod tests {
                     {
                         "id": delta_id,
                         "order_id": "ord-scn-1",
+                        "tenant_id": site_id,
                         "action": "finalize_payment",
                         "payload": {
+                            "shiftId": "drawer-default",
                             "amount": 2000,
                             "method": "cash",
                             "total": 2000
@@ -6202,7 +6307,8 @@ mod tests {
                 Request::builder().method("POST").uri("/v1/pos/sync-deltas")
                     .header("content-type", "application/json")
                     .body(Body::from(json!({"deltas": [{"id": delta_id, "order_id": "another-order",
-                        "action": "finalize_payment", "payload": {"method": "cash", "amount": 2000}}]}).to_string()))
+                        "tenant_id": site_id, "action": "finalize_payment",
+                        "payload": {"method": "cash", "amount": 2000, "shiftId": "drawer-default"}}]}).to_string()))
                     .unwrap(),
             ).await.unwrap();
             let bytes = axum::body::to_bytes(conflicting_replay.into_body(), 65536).await.unwrap();
@@ -6228,7 +6334,8 @@ mod tests {
                     Request::builder().method("POST").uri("/v1/pos/sync-deltas")
                         .header("content-type", "application/json")
                         .body(Body::from(json!({"deltas": [{"id": id, "order_id": "ord-scn-1",
-                            "action": "finalize_payment", "payload": {"method": method, "amount": 2000}}]}).to_string()))
+                            "tenant_id": site_id, "action": "finalize_payment",
+                            "payload": {"method": method, "amount": 2000, "shiftId": "drawer-default"}}]}).to_string()))
                         .unwrap(),
                 ).await.unwrap();
                 let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
@@ -6238,8 +6345,8 @@ mod tests {
             }
             for (body, status) in [
                 (json!({"staffId": Uuid::from_u128(1), "actualCashCountedCents": 22000}), StatusCode::FORBIDDEN),
-                (json!({"managerPin": "1234", "actualCashCountedCents": -1}), StatusCode::UNPROCESSABLE_ENTITY),
-                (json!({"managerPin": "1234"}), StatusCode::UNPROCESSABLE_ENTITY),
+                (json!({"managerPin": "8492", "actualCashCountedCents": -1}), StatusCode::UNPROCESSABLE_ENTITY),
+                (json!({"managerPin": "8492"}), StatusCode::UNPROCESSABLE_ENTITY),
             ] {
                 let response = app.clone().oneshot(
                     Request::builder().method("POST").uri("/v1/reports/z-report/close")
@@ -6280,7 +6387,7 @@ mod tests {
                 .unwrap();
             assert_eq!(cashier_close_res.status(), StatusCode::FORBIDDEN);
 
-            // 5. Manager PIN (1234) close Z-report -> 200 OK
+            // 5. Manager PIN (8492) close Z-report -> 200 OK
             let mgr_close_res = app
                 .clone()
                 .oneshot(
@@ -6288,7 +6395,7 @@ mod tests {
                         .method("POST")
                         .uri("/v1/reports/z-report/close")
                         .header("content-type", "application/json")
-                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .body(Body::from(r#"{"managerPin":"8492","actualCashCountedCents":22000}"#))
                         .unwrap(),
                 )
                 .await
@@ -6309,7 +6416,7 @@ mod tests {
                         .method("POST")
                         .uri("/v1/reports/z-report/close")
                         .header("content-type", "application/json")
-                        .body(Body::from(r#"{"managerPin":"1234","actualCashCountedCents":22000}"#))
+                        .body(Body::from(r#"{"managerPin":"8492","actualCashCountedCents":22000}"#))
                         .unwrap(),
                 )
                 .await
@@ -6322,7 +6429,7 @@ mod tests {
 
         // 7. Restart persistence check
         let reopened = StandaloneService::open(&db_path, site_id, secret).unwrap();
-        let app2 = reopened.router();
+        let app2 = station_client(reopened.router(), "8492").await;
         let read_res = app2
             .oneshot(
                 Request::builder()
@@ -6355,7 +6462,7 @@ mod tests {
             guard.store.add_staff("Line Cook".into(), StaffRole::Cook, "8282".into(), false).unwrap();
             guard.store.add_staff("Dining Server".into(), StaffRole::Server, "7373".into(), false).unwrap();
         }
-        let app = svc.clone().router();
+        let app = station_client(configured(svc.clone().router()).await, "8492").await;
 
         let (_, cook_login) = test_request(&app, "POST", "/v1/auth/pin-login", Some(json!({ "pin": "8282" })), None).await;
         let cook_token = cook_login["data"]["token"].as_str().unwrap().to_string();
@@ -6384,7 +6491,7 @@ mod tests {
         assert_eq!(send_status, StatusCode::OK);
 
         // Auth checks: 401 unauthenticated, 403 Cook, 200 Server.
-        let (s_unauth, _) = test_request(&app, "GET", "/v1/orders/ord-split-http-1/seat-split", None, None).await;
+        let (s_unauth, _) = test_request(&svc.clone().router(), "GET", "/v1/orders/ord-split-http-1/seat-split", None, None).await;
         assert_eq!(s_unauth, StatusCode::UNAUTHORIZED);
         let (s_cook, _) = test_request(&app, "GET", "/v1/orders/ord-split-http-1/seat-split", None, Some(&cook_token)).await;
         assert_eq!(s_cook, StatusCode::FORBIDDEN);
@@ -6496,7 +6603,7 @@ mod tests {
             &app,
             "POST",
             "/v1/reports/z-report/close",
-            Some(json!({ "managerPin": "1234", "actualCashCountedCents": 20000 + seat1_total })),
+            Some(json!({ "managerPin": "8492", "actualCashCountedCents": 20000 + seat1_total })),
             None,
         )
         .await;
@@ -6572,7 +6679,7 @@ mod tests {
         let cancel_body = json!({
             "operationId": "op-cancel-ord2",
             "orderRevision": rev2,
-            "managerPin": "1234",
+            "managerPin": "8492",
             "reason": "Guest switched tables"
         });
         let (s_mgr_cancel, res_cancel) = test_request(
@@ -6605,7 +6712,7 @@ mod tests {
             &app,
             "POST",
             "/v1/reports/z-report/close",
-            Some(json!({ "managerPin": "1234", "actualCashCountedCents": expected_cash })),
+            Some(json!({ "managerPin": "8492", "actualCashCountedCents": expected_cash })),
             None,
         )
         .await;
@@ -6642,6 +6749,7 @@ mod tests {
         )
         .await;
         assert_eq!(s_setup, StatusCode::OK);
+        let app = station_client(app, "2468").await;
 
         let shell_res = app
             .clone()
@@ -6682,7 +6790,9 @@ mod tests {
         let first_ts = tickets[0]["created_at"].as_str().unwrap();
         assert_ne!(first_ts, "2026-11-15T20:00:00Z");
         assert!(first_ts.ends_with('Z'));
-        assert!(svc.inner.lock().unwrap().ticket_timestamps.contains_key(&first_id));
+        let stored = svc.inner.lock().unwrap().store.list_tickets(None);
+        let first = stored.iter().find(|t| t.id == first_id).unwrap();
+        assert_eq!(unix_secs_to_iso8601(first.recorded_fire().unwrap()), first_ts);
 
         let (s_bump, _) = test_request(
             &app,
@@ -6693,7 +6803,8 @@ mod tests {
         )
         .await;
         assert_eq!(s_bump, StatusCode::OK);
-        assert!(!svc.inner.lock().unwrap().ticket_timestamps.contains_key(&first_id));
+        assert!(!svc.inner.lock().unwrap().store.list_tickets(None)
+            .iter().any(|t| t.id == first_id));
 
         // Local Display register (with hardwareModel > 128 chars cap), session, heartbeat, projection
         let oversized_model = "X".repeat(200);
@@ -6715,13 +6826,20 @@ mod tests {
         let (s_sess, sess_res) = test_request(
             &app,
             "GET",
-            &format!("/v1/displays/session?token={token}"),
+            "/v1/displays/session",
             None,
-            None,
+            Some(token),
         )
         .await;
         assert_eq!(s_sess, StatusCode::OK);
         assert_eq!(sess_res["data"]["pairingCode"], code);
+        assert_eq!(sess_res["data"]["isPaired"], false);
+        let (s_pair, _) = test_request(
+            &app, "POST", "/v1/displays/pair",
+            Some(json!({"pairingCode":code, "name":"Test expo", "assignedMode":"kitchen", "assignedView":"all"})),
+            None,
+        ).await;
+        assert_eq!(s_pair, StatusCode::OK);
 
         let (s_hb, _) = test_request(
             &app,
@@ -6738,7 +6856,7 @@ mod tests {
             "GET",
             "/v1/displays/projection?mode=kitchen&view=all",
             None,
-            None,
+            Some(token),
         )
         .await;
         assert_eq!(s_proj, StatusCode::OK);
@@ -6774,3 +6892,9 @@ mod tests {
         assert!(menu_res["data"]["updatedAt"].is_string());
     }
 }
+
+#[cfg(test)]
+mod cos01;
+
+#[cfg(test)]
+mod cos02;

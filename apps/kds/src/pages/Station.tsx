@@ -8,25 +8,23 @@ import {
   type CompactNavigationItem,
 } from '@culinaryos/ui';
 import {
-  apiHeaders,
   getApiBase,
-  getTenantId,
   loadLocalSettings,
   saveLocalSettings,
   applyDisplaySettingsToDOM,
   type SupportedLanguage,
+  type PacingOrderSummary,
 } from '@culinaryos/shared';
 import { useRealtimeTickets, bumpDemoTicket, fireDemoTicket } from '../hooks/useRealtimeTickets';
+import { useKitchen } from '../KitchenGate';
 import { requestKdsTicketAction } from '../lib/ticket-actions';
 import { useCourseFiredNotices }  from '../hooks/useCourseFiredNotices';
 import { CourseHoldBanner }       from '../components/CourseHoldBanner';
 import { TicketCard }             from '../components/TicketCard';
 import { AnalyticsBar }           from '../components/AnalyticsBar';
-import { AnalyticsSummary }       from '../types';
 import type { KitchenTicket }     from '../types';
 
 const API = getApiBase();
-const TENANT_ID = getTenantId();
 
 // How long a bumped ticket stays recallable from the "Recently bumped" tray
 const RECALL_WINDOW_MS = 60_000;
@@ -46,18 +44,18 @@ const STATIONS = [
 ];
 
 export function Station() {
+  const { headers: apiHeaders, lock } = useKitchen();
   const { stationId = 'expo' } = useParams<{ stationId: string }>();
   const navigate = useNavigate();
 
   const { tickets, loading, error, setTickets } = useRealtimeTickets(stationId);
   const courseEvent                             = useCourseFiredNotices(5_000);
-  const [analytics, setAnalytics]               = useState<AnalyticsSummary | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [displaySettings, setDisplaySettings]     = useState(loadLocalSettings().display);
   const [language, setLanguage]                   = useState<SupportedLanguage>('en');
   const [show86Modal, setShow86Modal]             = useState(false);
   const [items86, setItems86]                     = useState<any[]>([]);
-  const [pacingData, setPacingData]               = useState<any[]>([]);
+  const [pacingData, setPacingData]               = useState<PacingOrderSummary[]>([]);
   // Bumped-but-recallable tickets: bumped within RECALL_WINDOW_MS
   const [recentlyBumped, setRecentlyBumped]       = useState<BumpedRecord[]>([]);
   // In-flight bump ticket IDs, shared by touch and keyboard paths
@@ -76,44 +74,24 @@ export function Station() {
     applyDisplaySettingsToDOM(displaySettings);
   }, [displaySettings]);
 
-  // Poll analytics every 30s
-  useEffect(() => {
-    let mounted = true;
-    async function fetchAnalytics() {
-      try {
-        const res  = await fetch(`${API}/v1/kds/stations/${stationId}/analytics`, {
-          headers: apiHeaders(TENANT_ID),
-        });
-        if (!res.ok) return;
-        const json = await res.json();
-        if (mounted && json.data) setAnalytics(json.data);
-      } catch {
-        // non-fatal — analytics bar stays blank
-      }
-    }
-    fetchAnalytics();
-    const interval = setInterval(fetchAnalytics, 30_000);
-    return () => { mounted = false; clearInterval(interval); };
-  }, [stationId]);
-
   // Fetch 86 items and pacing data
   const fetch86Items = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/v1/kds/86-items`, { headers: apiHeaders(TENANT_ID) });
+      const res = await fetch(`${API}/v1/kds/86-items`, { headers: apiHeaders() });
       if (!res.ok) return;
       const json = await res.json();
       if (json.data) setItems86(json.data);
     } catch {}
-  }, []);
+  }, [apiHeaders]);
 
   const fetchPacingData = useCallback(async () => {
     try {
-      const res = await fetch(`${API}/v1/kds/pacing`, { headers: apiHeaders(TENANT_ID) });
-      if (!res.ok) return;
+      const res = await fetch(`${API}/v1/kds/pacing`, { headers: apiHeaders() });
+      if (!res.ok) return setPacingData([]);
       const json = await res.json();
-      if (Array.isArray(json.data)) setPacingData(json.data);
-    } catch {}
-  }, []);
+      setPacingData(Array.isArray(json.data) ? json.data : []);
+    } catch { setPacingData([]); }
+  }, [apiHeaders]);
 
   useEffect(() => {
     fetch86Items();
@@ -129,7 +107,7 @@ export function Station() {
     try {
       await fetch(`${API}/v1/kds/86-items/${id}/toggle-86`, {
         method: 'POST',
-        headers: apiHeaders(TENANT_ID),
+        headers: apiHeaders(),
       });
       fetch86Items();
     } catch {}
@@ -139,7 +117,7 @@ export function Station() {
     try {
       await fetch(`${API}/v1/kds/86-items/${id}/set-count`, {
         method: 'POST',
-        headers: { ...apiHeaders(TENANT_ID), 'Content-Type': 'application/json' },
+        headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ count }),
       });
       fetch86Items();
@@ -162,14 +140,18 @@ export function Station() {
           ].slice(-5));
         }
       };
+      const headers = apiHeaders();
       try {
-        const res = await requestKdsTicketAction(API, ticketId, 'bump', apiHeaders(TENANT_ID));
-        if (!res.ok) throw new Error(`Bump failed: ${res.status}`);
+        const res = await requestKdsTicketAction(API, ticketId, 'bump', headers);
+        if (!res.ok) {
+          showKdsError(`Bump failed (${res.status}) — ticket kept on screen`);
+          return;
+        }
         recordBump();
         setTickets(prev => prev.filter(t => t.id !== ticketId));
       } catch {
         // Demo / offline fallback only when API unreachable
-        if (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) {
+        if (!headers.Authorization && (!import.meta.env.VITE_SUPABASE_URL || String(import.meta.env.VITE_SUPABASE_URL).includes('your-project'))) {
           bumpDemoTicket(ticketId);
           recordBump();
           setTickets(prev => prev.filter(t => t.id !== ticketId));
@@ -184,7 +166,7 @@ export function Station() {
         return next;
       });
     }
-  }, [setTickets, tickets, bumpPending]);
+  }, [setTickets, tickets, bumpPending, apiHeaders]);
 
   // Restore a recently bumped ticket to the board
   const handleRecall = useCallback((ticketId: string) => {
@@ -357,18 +339,18 @@ export function Station() {
     try {
       await fetch(`${API}/v1/ops/waste/quick`, {
         method: 'POST',
-        headers: { ...apiHeaders(TENANT_ID), 'Content-Type': 'application/json' },
+        headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
     } catch {
       // non-fatal — waste entry stays local-only until the next sync
     }
-  }, []);
+  }, [apiHeaders]);
 
   // Hold a course via REST
   const handleHoldCourse = useCallback(async (ticketId: string) => {
     try {
-      const res = await requestKdsTicketAction(API, ticketId, 'hold', apiHeaders(TENANT_ID));
+      const res = await requestKdsTicketAction(API, ticketId, 'hold', apiHeaders());
       if (!res.ok) { if (import.meta.env.VITE_SUPABASE_URL && !String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) showKdsError(`Hold failed (${res.status}) — ticket kept on screen`); throw new Error(`Hold failed: ${res.status}`); }
       setTickets(prev => prev.map(t => t.id === ticketId ? {
         ...t,
@@ -386,12 +368,12 @@ export function Station() {
         } : t));
       }
     }
-  }, [setTickets]);
+  }, [setTickets, apiHeaders]);
 
   // Fire a held course via REST
   const handleFireCourse = useCallback(async (ticketId: string) => {
     try {
-      const res = await requestKdsTicketAction(API, ticketId, 'fire', apiHeaders(TENANT_ID));
+      const res = await requestKdsTicketAction(API, ticketId, 'fire', apiHeaders());
       if (!res.ok) { if (import.meta.env.VITE_SUPABASE_URL && !String(import.meta.env.VITE_SUPABASE_URL).includes('your-project')) showKdsError(`Fire failed (${res.status}) — ticket kept on screen`); throw new Error(`Fire failed: ${res.status}`); }
       fireDemoTicket(ticketId);
       setTickets(prev => prev.map(t => t.id === ticketId ? {
@@ -411,7 +393,7 @@ export function Station() {
         } : t));
       }
     }
-  }, [setTickets]);
+  }, [setTickets, apiHeaders]);
 
   const activeStationLabel = STATIONS.find(s => s.id === stationId)?.label ?? `Station ${stationId}`;
   const isExpoPass = stationId === 'expo';
@@ -444,6 +426,10 @@ export function Station() {
     });
     return Object.entries(counts).sort((a, b) => b[1] - a[1]);
   }, [tickets]);
+
+  const pacingAlerts = pacingData.filter((p) =>
+    p?.c2Status === 'held' && (p.pacingAlert === 'warning' || p.pacingAlert === 'urgent')
+  );
 
   return (
     <div className="h-screen w-screen bg-[#000000] text-white font-sans flex flex-col overflow-hidden antialiased select-none">
@@ -505,6 +491,12 @@ export function Station() {
             <span className="hidden md:inline">{displaySettings.textScalePercent}%</span>
           </button>
 
+          {lock && (
+            <button type="button" onClick={() => lock()}
+              className="min-h-12 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.97]">
+              Lock kitchen
+            </button>
+          )}
           <CulinaryAppLauncher activeApp="kds" tone="dark" />
 
           <div className="hidden lg:flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-400" aria-label="Keyboard shortcuts">
@@ -516,10 +508,11 @@ export function Station() {
           </div>
           <div className="hidden sm:flex items-center gap-1.5 bg-[#141923] border border-[#263248] px-2.5 py-1 rounded-lg text-[10px] text-slate-200 font-semibold">
             <span className={`w-2 h-2 rounded-full ${error ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
-            <span className="hidden sm:inline">{error ? 'Demo Mode' : 'Realtime'}</span>
+            <span className="hidden sm:inline">{error ? 'Unavailable' : 'Realtime'}</span>
           </div>
         </div>
       </header>
+      {error && <div role="alert" className="bg-red-950 text-white p-3">{error}</div>}
 
       {/* Live All-Day Kitchen Batch Summary Bar (M3 Expressive / Toast Go Kitchen Aggregates) */}
       {allDayCounts.length > 0 && (
@@ -548,21 +541,19 @@ export function Station() {
       <CourseHoldBanner event={courseEvent} />
 
       {/* Multi-Course Pacing Alert Bar */}
-      {pacingData.some((p) => p.pacingAlert !== 'normal' && p.c2Status === 'held') && (
+      {pacingAlerts.length > 0 && (
         <section className="bg-red-600 text-white px-6 py-2.5 flex items-center justify-between text-xs font-bold uppercase tracking-wider animate-pulse shrink-0 shadow-md">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
-              Multi-Course Pacing Alert: {pacingData.filter((p) => p.pacingAlert !== 'normal' && p.c2Status === 'held').length} course(s) exceed 12m threshold!
+              Multi-Course Pacing Alert: {pacingAlerts.length} course(s) exceed 12m threshold!
             </span>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {pacingData
-              .filter((p) => p.pacingAlert !== 'normal' && p.c2Status === 'held' && p.c2TicketId)
-              .map((p) => (
+            {pacingAlerts.map((p) => p.c2TicketId && (
                 <button
                   key={p.orderId}
-                  onClick={() => handleFireCourse(p.c2TicketId)}
+                  onClick={() => p.c2TicketId && handleFireCourse(p.c2TicketId)}
                   className="min-h-[44px] sm:min-h-[48px] px-4 py-2 bg-white text-red-700 hover:bg-red-50 rounded-xl text-xs sm:text-sm font-black shadow-xs cursor-pointer transition flex items-center gap-2 active:scale-[0.97] transition-transform duration-75 ease-out"
                 >
                   <Flame className="w-4 h-4 text-orange-600" />
@@ -681,7 +672,7 @@ export function Station() {
       )}
 
       {/* Analytics footer */}
-      <AnalyticsBar analytics={analytics} />
+      <AnalyticsBar key={stationId} stationId={stationId} />
 
       {/* KDS Kitchen Display & Audio Quick Settings Modal */}
       {showSettingsModal && (

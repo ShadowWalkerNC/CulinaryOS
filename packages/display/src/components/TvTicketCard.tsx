@@ -21,7 +21,7 @@ export interface TvTicketCardProps {
   orderNumber: number | string;
   orderType?: string;
   tableNumber?: string | null;
-  elapsedSeconds: number;
+  elapsedSeconds: number | null;
   status: string;
   station?: string;
   courseNumber?: number;
@@ -52,12 +52,13 @@ export const TvTicketCard: React.FC<TvTicketCardProps> = ({
   allergyFlag,
   specialInstructions,
   isFocused = false,
+  onBump,
   brand = 'culinaryos',
   warningMinutes = 5,
   criticalMinutes = 10,
   className = '',
 }) => {
-  const elapsedMins = elapsedSeconds / 60;
+  const elapsedMins = elapsedSeconds === null ? -1 : elapsedSeconds / 60;
 
   // Timer Color Thresholds
   let timerBadgeColor = 'bg-emerald-950/80 text-emerald-400 border-emerald-500/50';
@@ -108,7 +109,7 @@ export const TvTicketCard: React.FC<TvTicketCardProps> = ({
 
             {/* Timer Badge */}
             <div className={`px-3 py-1.5 rounded-lg border text-lg font-black ${timerBadgeColor}`}>
-              {formatElapsedSeconds(elapsedSeconds)}
+              {elapsedSeconds === null ? 'Unknown' : formatElapsedSeconds(elapsedSeconds)}
             </div>
           </div>
 
@@ -161,7 +162,7 @@ export const TvTicketCard: React.FC<TvTicketCardProps> = ({
         </div>
 
         {/* Remote Bump Hint Footer on Focused Card */}
-        {isFocused && (
+        {isFocused && onBump && (
           <div className="mt-2 pt-2 border-t border-amber-400/30 flex items-center justify-between text-xs font-black uppercase tracking-wider text-amber-400">
             <span>[OK] TO BUMP TICKET</span>
             <span>PRESS CENTER</span>

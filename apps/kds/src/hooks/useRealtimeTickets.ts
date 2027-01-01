@@ -6,9 +6,9 @@ import {
   resolveDbStations,
   stationLabel,
   uiStationFromDb,
-  apiHeaders,
   getApiBase,
 } from '@culinaryos/shared';
+import { useKitchen } from '../KitchenGate';
 
 let supabase: SupabaseClient | null = null;
 try {
@@ -24,9 +24,11 @@ try {
 const TENANT_ID = import.meta.env.VITE_TENANT_ID as string | undefined;
 
 /** Derives elapsed seconds from a ticket's firedAt or createdAt */
-function elapsed(ticket: { firedAt?: string; createdAt: string }): number {
+function elapsed(ticket: { firedAt?: string; createdAt: string | null }): number | undefined {
   const base = ticket.firedAt ?? ticket.createdAt;
-  return Math.floor((Date.now() - new Date(base).getTime()) / 1000);
+  if (!base) return undefined;
+  const seconds = Math.floor((Date.now() - Date.parse(base)) / 1000);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
 const INITIAL_DEMO_TICKETS: KitchenTicket[] = [
@@ -236,6 +238,7 @@ function rowToTicket(row: any): KitchenTicket {
  * Subscribes to kitchen_tickets for the given station via Supabase Realtime or local demo state.
  */
 export function useRealtimeTickets(stationId: string) {
+  const { headers: apiHeaders, lock, native } = useKitchen();
   const [tickets, setTickets]   = useState<KitchenTicket[]>([]);
   const [loading, setLoading]   = useState(true);
   const [error,   setError]     = useState<string | null>(null);
@@ -251,8 +254,8 @@ export function useRealtimeTickets(stationId: string) {
     let mounted = true;
     const ACTIVE: TicketStatus[] = [...KDS_ACTIVE_STATUSES];
 
-    if (!supabase) {
-      // Demo / offline: poll API mock kitchen store so POS fires appear on KDS
+    if (native || !supabase) {
+      // Native tickets and authorization are authoritative on the site server.
       const API = getApiBase();
 
       const applyDemoFallback = () => {
@@ -272,16 +275,23 @@ export function useRealtimeTickets(stationId: string) {
       };
 
       const pollApi = async () => {
+        const headers = apiHeaders();
         try {
           const qs = new URLSearchParams();
           if (stationId !== 'all' && stationId !== 'expo' && !/^\d+$/.test(stationId)) {
             qs.set('station', stationId);
           }
           const res = await fetch(`${API}/v1/kds/tickets?${qs}`, {
-            headers: apiHeaders(TENANT_ID),
+            headers,
           });
           if (!res.ok) {
-            applyDemoFallback();
+            if (mounted) {
+              setTickets([]);
+              if (res.status === 401 || res.status === 403) lock?.(true);
+              setError(res.status === 401 || res.status === 403
+                ? 'Kitchen access denied. Sign in at this site.'
+                : 'Kitchen tickets unavailable.');
+            }
             return;
           }
           const json = await res.json();
@@ -298,8 +308,13 @@ export function useRealtimeTickets(stationId: string) {
           setTickets(rows.map(rowToTicket));
           setError(null);
         } catch {
-          applyDemoFallback();
-          if (mounted) setError(null);
+          if (!mounted) return;
+          if (headers.Authorization) {
+            setError('Kitchen tickets unavailable.');
+          } else {
+            applyDemoFallback();
+            setError(null);
+          }
         } finally {
           if (mounted) setLoading(false);
         }
@@ -493,7 +508,7 @@ export function useRealtimeTickets(stationId: string) {
       supabase!.removeChannel(channel);
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [stationId, tick]);
+  }, [stationId, tick, native, apiHeaders, lock]);
 
   return { tickets, loading, error, setTickets };
 }

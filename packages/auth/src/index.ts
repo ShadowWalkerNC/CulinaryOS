@@ -53,6 +53,7 @@ export function authHeaders(
 export interface PinLoginResult {
   ok: boolean;
   session?: Session;
+  native?: boolean;
   error?: string;
 }
 
@@ -61,6 +62,8 @@ export async function pinLogin(opts: {
   pin: string;
   tenantId: string;
   apiBase?: string;
+  /** Independent stations must not replace the browser's POS session. */
+  persist?: boolean;
 }): Promise<PinLoginResult> {
   const base = opts.apiBase ?? 'http://localhost:3000';
   try {
@@ -73,6 +76,7 @@ export async function pinLogin(opts: {
       ok?: boolean;
       data?: {
         userId: string;
+        authMode?: string;
         tenantId: string;
         role: string;
         displayName?: string;
@@ -98,6 +102,9 @@ export async function pinLogin(opts: {
       accessToken,
       ...(body.data.mode ? { mode: body.data.mode } : {}),
     };
+    if (opts.persist === false) {
+      return { ok: true, session, native: body.data.authMode === 'rust_embedded_local' };
+    }
     setSession(session);
     return { ok: true, session };
   } catch (e: unknown) {

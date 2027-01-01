@@ -245,6 +245,21 @@ Manually fire a held course ticket.
 
 ### `GET /v1/kds/pacing`
 
+#### Standalone Rust site server
+
+Send the kitchen bearer and matching `X-Tenant-Id`. A missing or revoked bearer returns 401. A wrong role or site returns 403. The server returns 200 with `ok`, an array in `data` and a sibling `summary`. There is one row per active sent or paid order at this site, sorted by order ID. Fully bumped orders leave the list. Orphaned, foreign and voided orders contribute nothing.
+
+The first route to the kitchen records a fire time for each station ticket. The first bump records completion. Both survive restart and replay. The server uses whole UTC seconds. Legacy tickets have no inferred start time. Missing, zero, future or inconsistent timestamps cannot supply a measurement.
+
+- `c1ElapsedSeconds` measures time since the earliest course 1 fire across stations while the order remains active. An absent course or any unknown course 1 time gives null elapsed and remaining seconds and an `unknown` alert. A valid immediate fire can give zero.
+- `targetC2FireSeconds` is the 720-second course policy. `remainingToC2Seconds` counts down to zero. Standalone routes all courses together and has no persisted hold state, so a measured row has a `normal` alert even after the target. A course status is `none`, `queued`, `fired`, `bumped` or `mixed`. A course ticket ID is null unless it identifies exactly one station ticket.
+- `summary.activeTickets` includes outstanding tickets even across shift changes. `longestWaitSeconds` is null when there are no active tickets or any wait is unknown. `unknownWaitTickets` counts those gaps.
+- `summary.averagePrepSeconds` is the integer mean rounded down over valid fire-to-bump durations for orders in the current shift. Each station ticket counts once. `prepSamples` counts known durations and `unknownPrepTickets` counts excluded completions. An empty sample gives null.
+
+The authenticated ticket view uses the recorded fire for both `created_at` and `fired_at`. Both fields are null for unknown times and on the separate display projection without station authorization. Standalone pacing does not implement conditional caching.
+
+#### Hosted course engine
+
 Fetch multi-course pacing tracking, Course 1 elapsed times, and Course 2 held fire urgency alerts (`normal`, `warning` at 12m, `urgent` at 15m). Supports conditional `If-None-Match` caching returning `304 Not Modified`.
 
 **Headers:** `If-None-Match: <etag>` (optional)

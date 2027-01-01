@@ -184,6 +184,7 @@ export function useAddLineItem() {
             unitPrice: finalUnitPrice,
             quantity: item.quantity,
             station: item.station || 'hot',
+            seatNumber: item.seat_number ?? 1,
             courseNumber: item.course_number ?? 1,
             notes: item.notes || null,
             modifiers: item.selectedModifiers || [],

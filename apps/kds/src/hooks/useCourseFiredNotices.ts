@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { CourseFireEvent } from '../types';
+import { useKitchen } from '../KitchenGate';
 
 let supabase: SupabaseClient | null = null;
 try {
@@ -19,10 +20,11 @@ const TENANT_ID = import.meta.env.VITE_TENANT_ID as string | undefined;
  * Listens for INSERT events on course_fire_log (tenant-scoped).
  */
 export function useCourseFiredNotices(ttlMs = 5_000) {
+  const { native } = useKitchen();
   const [notice, setNotice] = useState<CourseFireEvent | null>(null);
 
   useEffect(() => {
-    if (!supabase) return;
+    if (native || !supabase) return;
 
     let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -58,7 +60,7 @@ export function useCourseFiredNotices(ttlMs = 5_000) {
       supabase!.removeChannel(channel);
       if (clearTimer) clearTimeout(clearTimer);
     };
-  }, [ttlMs]);
+  }, [ttlMs, native]);
 
   return notice;
 }

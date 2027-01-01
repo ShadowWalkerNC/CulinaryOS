@@ -1,14 +1,15 @@
 import { create } from 'zustand';
-import { setSession } from '@culinaryos/auth';
+import { setSession, type AuthRole } from '@culinaryos/auth';
 
 export type POSView = 'dashboard' | 'tables' | 'menu' | 'checkout' | 'tabs' | 'shifts' | 'staff' | 'recall' | 'settings' | 'reports' | 'cfd';
 export type POSTheme = 'light' | 'dark';
 
 interface Employee {
   name: string;
-  role: string;
-  userId?: string;
-  accessToken?: string;
+  role: AuthRole;
+  tenantId: string;
+  userId: string;
+  accessToken: string;
   clockedInAt?: string;
 }
 
@@ -90,17 +91,20 @@ export const usePOSStore = create<POSStore>((set, get) => ({
   setEmployee: (emp) => {
     if (!emp) {
       setSession(null);
-    } else if (emp.accessToken && emp.userId) {
+    } else {
       setSession({
         userId: emp.userId,
-        tenantId: get().tenantId,
-        role: (emp.role as any) || 'server',
+        tenantId: emp.tenantId,
+        role: emp.role,
         displayName: emp.name,
         accessToken: emp.accessToken,
       });
     }
     const override = get().themeOverride;
-    set({ employee: emp, view: emp ? 'dashboard' : 'staff', theme: override ?? themeForRole(emp?.role) });
+    set({
+      employee: emp, tenantId: emp?.tenantId ?? get().tenantId, activeOrderId: null,
+      view: emp ? 'dashboard' : 'staff', theme: override ?? themeForRole(emp?.role),
+    });
   },
   drawerBalance: 15000, // default $150.00 float
   setDrawerBalance: (bal) => {
